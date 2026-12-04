@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { Pool } from 'pg';
 import { AppError } from '../errors/AppError';
 import { NotificationService } from '../services/NotificationService';
+import { calculateTaxes } from '../../utils/taxCalculator';
 
 export type PipelineStatus =
   | 'SOUMISE' | 'ACCUSE_RECU' | 'EN_QUALIFICATION' | 'EN_ATTENTE_CLIENT'
@@ -25,6 +26,11 @@ export class QuoteWorkflowRepository {
 
   constructor(private readonly db: Pool) {
     this.notifications = new NotificationService(db);
+  }
+
+  private async bestEffortNotification(scope: string, task: () => Promise<void>): Promise<void> {
+    try { await task(); }
+    catch (error) { console.error(`[${scope}]`, error); }
   }
 
   async listPipeline(filters: { ownerId?: string; status?: PipelineStatus; search?: string }) {
@@ -142,19 +148,21 @@ export class QuoteWorkflowRepository {
         [rows[0].id, actorId, 'Responsable commercial modifié.', JSON.stringify({ assignedTo })]
       );
       await client.query('COMMIT');
-      const assignment = await this.db.query(
-        `SELECT u.email,a.company_name FROM quote_request qr
-         JOIN advertiser a ON a.id=qr.advertiser_id
-         JOIN "user" u ON u.id=$2 WHERE qr.id=$1`,
-        [rows[0].id, assignedTo]
-      );
-      if (assignment.rows[0]) {
-        await this.notifications.notifyUser(
-          assignedTo, 'LEAD_ASSIGNED', 'Une demande vous a été attribuée',
-          `La demande ${reference} de ${assignment.rows[0].company_name} vous est attribuée.`,
-          String(assignment.rows[0].email), `lead-assigned:${reference}:${assignedTo}`
+      await this.bestEffortNotification('LEAD_ASSIGNMENT_NOTIFICATION_FAILED', async () => {
+        const assignment = await this.db.query(
+          `SELECT u.email,a.company_name FROM quote_request qr
+           JOIN advertiser a ON a.id=qr.advertiser_id
+           JOIN "user" u ON u.id=$2 WHERE qr.id=$1`,
+          [rows[0].id, assignedTo]
         );
-      }
+        if (assignment.rows[0]) {
+          await this.notifications.notifyUser(
+            assignedTo, 'LEAD_ASSIGNED', 'Une demande vous a été attribuée',
+            `La demande ${reference} de ${assignment.rows[0].company_name} vous est attribuée.`,
+            String(assignment.rows[0].email), `lead-assigned:${reference}:${assignedTo}`
+          );
+        }
+      });
       return { reference, assignedTo };
     } catch (e) { await client.query('ROLLBACK'); throw e; }
     finally { client.release(); }
@@ -272,11 +280,17 @@ export class QuoteWorkflowRepository {
       });
       const currencies = [...new Set(lines.map((line) => line.currency))];
       if (currencies.length !== 1) throw new AppError('QUOTE_CURRENCY_MISMATCH', 'Un devis ne peut pas mélanger plusieurs devises.', 400);
-      const { rows: settings } = await client.query("SELECT value #>> '{}' AS value FROM setting WHERE key = 'tva_rate'");
-      const tvaRate = Number(settings[0]?.value ?? 0);
+      const { rows: settings } = await client.query(
+        "SELECT key, value #>> '{}' AS value FROM setting WHERE key = ANY($1::text[])",
+        [['tva_rate', 'css_rate']]
+      );
+      const taxSettings = Object.fromEntries(settings.map((row) => [String(row.key), Number(row.value)]));
+      const tvaRate = taxSettings.tva_rate ?? 0;
+      const cssRate = taxSettings.css_rate ?? 1;
       if (!Number.isFinite(tvaRate) || tvaRate < 0 || tvaRate > 100) throw new AppError('QUOTE_TVA_INVALID', 'Taux de TVA invalide.', 500);
+      if (!Number.isFinite(cssRate) || cssRate < 0 || cssRate > 100) throw new AppError('QUOTE_CSS_INVALID', 'Taux de CSS invalide.', 500);
       const totalHT = Math.round(lines.reduce((sum, line) => sum + line.total, 0) * 100) / 100;
-      const totalTTC = Math.round(totalHT * (1 + tvaRate / 100) * 100) / 100;
+      const taxes = calculateTaxes(totalHT, tvaRate, cssRate);
       const { rows: versions } = await client.query(
         'SELECT COALESCE(MAX(version),0)+1 AS version FROM quote WHERE quote_request_id = $1', [request.id]
       );
@@ -287,11 +301,14 @@ export class QuoteWorkflowRepository {
       const number = String(numbers[0].number);
       const validUntil = new Date(Date.now() + validityDays * 86400000).toISOString().slice(0, 10);
       const { rows: quotes } = await client.query(
-        `INSERT INTO quote (quote_request_id, version, quote_number, total_ht, tva_rate, total_ttc,
+        `INSERT INTO quote (quote_request_id, version, quote_number, total_ht, tva_rate, amount_tva,
+          css_rate, amount_css, total_ttc,
           currency, valid_until, conditions, validity_days, status, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'DRAFT',$11)
-         RETURNING id, quote_number, version, total_ht, total_ttc, tva_rate, currency, valid_until, status`,
-        [request.id, version, number, totalHT, tvaRate, totalTTC, currencies[0], validUntil, conditions, validityDays, actorId]
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'DRAFT',$14)
+         RETURNING id, quote_number, version, total_ht, total_ttc, tva_rate, amount_tva,
+           css_rate, amount_css, currency, valid_until, status`,
+        [request.id, version, number, totalHT, tvaRate, taxes.amountTva, cssRate, taxes.amountCss,
+          taxes.totalTTC, currencies[0], validUntil, conditions, validityDays, actorId]
       );
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -313,6 +330,7 @@ export class QuoteWorkflowRepository {
       return {
         id: String(quotes[0].id), number, version, totalHT: Number(quotes[0].total_ht),
         totalTTC: Number(quotes[0].total_ttc), tvaRate: Number(quotes[0].tva_rate),
+        cssRate: Number(quotes[0].css_rate),
         currency: String(quotes[0].currency), validUntil: String(quotes[0].valid_until).slice(0,10),
         status: String(quotes[0].status),
       };
@@ -323,7 +341,7 @@ export class QuoteWorkflowRepository {
   async listQuoteVersions(reference: string) {
     const { rows } = await this.db.query(
       `SELECT q.id, q.quote_number, q.version, q.status, q.total_ht, q.total_ttc,
-              q.tva_rate, q.currency, q.valid_until, q.created_at, q.approved_at, q.sent_at
+              q.tva_rate, q.css_rate, q.currency, q.valid_until, q.created_at, q.approved_at, q.sent_at
        FROM quote q JOIN quote_request qr ON qr.id = q.quote_request_id
        WHERE qr.reference = $1 ORDER BY q.version DESC`,
       [reference]
@@ -332,7 +350,7 @@ export class QuoteWorkflowRepository {
       id: String(row.id), number: row.quote_number as string | null,
       version: Number(row.version), status: String(row.status),
       totalHT: Number(row.total_ht), totalTTC: Number(row.total_ttc),
-      tvaRate: Number(row.tva_rate), currency: String(row.currency ?? 'XAF'),
+      tvaRate: Number(row.tva_rate), cssRate: Number(row.css_rate), currency: String(row.currency ?? 'XAF'),
       validUntil: row.valid_until ? String(row.valid_until).slice(0, 10) : null,
       createdAt: new Date(row.created_at).toISOString(),
       approvedAt: row.approved_at ? new Date(row.approved_at).toISOString() : null,
@@ -340,10 +358,32 @@ export class QuoteWorkflowRepository {
     }));
   }
 
+  async listQuotes(ownerId?: string) {
+    const { rows } = await this.db.query(
+      `SELECT q.id,q.quote_number,q.version,q.status,q.total_ht,q.total_ttc,q.currency,q.valid_until,q.created_at,
+              qr.reference,a.company_name
+       FROM quote q JOIN quote_request qr ON qr.id=q.quote_request_id
+       JOIN advertiser a ON a.id=qr.advertiser_id
+       WHERE qr.deleted_at IS NULL
+         AND ($1::uuid IS NULL OR qr.assigned_to=$1 OR qr.assigned_to IS NULL)
+       ORDER BY q.created_at DESC,q.version DESC LIMIT 500`,
+      [ownerId ?? null]
+    );
+    return rows.map((row) => ({
+      id: String(row.id), number: row.quote_number == null ? null : String(row.quote_number), version: Number(row.version),
+      status: String(row.status), totalHT: Number(row.total_ht), totalTTC: Number(row.total_ttc),
+      currency: String(row.currency ?? 'XAF'),
+      validUntil: row.valid_until ? new Date(row.valid_until).toISOString().slice(0, 10) : null,
+      createdAt: new Date(row.created_at).toISOString(),
+      reference: String(row.reference), companyName: String(row.company_name),
+    }));
+  }
+
   async getQuotePdfData(quoteId: string, token?: string) {
     const tokenHash = token ? createHash('sha256').update(token).digest('hex') : null;
     const { rows } = await this.db.query(
-      `SELECT q.id, q.quote_number, q.version, q.total_ht, q.tva_rate, q.total_ttc, q.currency,
+      `SELECT q.id, q.quote_number, q.version, q.total_ht, q.tva_rate, q.amount_tva,
+              q.css_rate, q.amount_css, q.total_ttc, q.currency,
               q.valid_until, q.conditions, q.created_at, qr.reference, qr.objective,
               qr.campaign_brief, a.company_name, c.full_name, c.email, c.phone
        FROM quote q JOIN quote_request qr ON qr.id = q.quote_request_id
@@ -358,8 +398,16 @@ export class QuoteWorkflowRepository {
     const { rows: lines } = await this.db.query(
       'SELECT label,quantity,unit_price_ht,discount_pct,total_ht FROM quote_line WHERE quote_id = $1 ORDER BY sort_order,id', [quoteId]
     );
+    const { rows: settings } = await this.db.query(
+      `SELECT key,value FROM setting WHERE key=ANY($1::text[])`,
+      [['business_name', 'business_tax_id', 'business_address']]
+    );
+    const documentSettings = Object.fromEntries(settings.map((row) => [String(row.key), row.value]));
     const brief = q.campaign_brief ?? {};
     return {
+      issuerName: String(documentSettings.business_name ?? 'Gabon Télévisions'),
+      issuerTaxId: String(documentSettings.business_tax_id ?? '') || null,
+      issuerAddress: String(documentSettings.business_address ?? '') || null,
       requestReference: String(q.reference), quoteNumber: String(q.quote_number ?? q.reference), version: Number(q.version),
       createdAt: new Date(q.created_at).toLocaleDateString('fr-FR'),
       validUntil: q.valid_until ? String(q.valid_until).slice(0,10) : null,
@@ -368,10 +416,11 @@ export class QuoteWorkflowRepository {
       objective: String(q.objective ?? ''), periodStart: typeof brief.periodStart === 'string' ? brief.periodStart : null,
       periodEnd: typeof brief.periodEnd === 'string' ? brief.periodEnd : null,
       currency: String(q.currency ?? 'XAF'), totalHT: Number(q.total_ht), tvaRate: Number(q.tva_rate),
+      amountTva: Number(q.amount_tva), cssRate: Number(q.css_rate), amountCss: Number(q.amount_css),
       totalTTC: Number(q.total_ttc), conditions: q.conditions as string | null,
       lines: lines.map((line) => ({
         label: String(line.label), quantity: Number(line.quantity), unitPriceHT: Number(line.unit_price_ht),
-        discountPct: Number(line.discount_pct), totalHT: Number(line.total_ht),
+        unit: 'passage', discountPct: Number(line.discount_pct), totalHT: Number(line.total_ht),
       })),
     };
   }
@@ -394,27 +443,29 @@ export class QuoteWorkflowRepository {
         [rows[0].quote_request_id, actorId, `Devis ${rows[0].quote_number} approuvé par la direction.`]
       );
       await client.query('COMMIT');
-      const details = await this.db.query(
-        `SELECT qr.reference,qr.assigned_to,c.email AS client_email,u.email AS owner_email
-         FROM quote_request qr JOIN contact c ON c.id=qr.contact_id
-         LEFT JOIN "user" u ON u.id=qr.assigned_to WHERE qr.id=$1`,
-        [rows[0].quote_request_id]
-      );
-      const detail = details.rows[0];
-      if (detail?.assigned_to) {
-        await this.notifications.notifyUser(
-          String(detail.assigned_to), 'QUOTE_APPROVED', 'Devis approuvé par la direction',
-          `Le devis ${rows[0].quote_number} de la demande ${detail.reference} est approuvé.`,
-          detail.owner_email, `quote-approved:${id}`
+      await this.bestEffortNotification('QUOTE_APPROVAL_NOTIFICATION_FAILED', async () => {
+        const details = await this.db.query(
+          `SELECT qr.reference,qr.assigned_to,c.email AS client_email,u.email AS owner_email
+           FROM quote_request qr JOIN contact c ON c.id=qr.contact_id
+           LEFT JOIN "user" u ON u.id=qr.assigned_to WHERE qr.id=$1`,
+          [rows[0].quote_request_id]
         );
-      }
-      if (detail?.client_email) {
-        await this.notifications.enqueueEmail(
-          String(detail.client_email), 'QUOTE_APPROVED', 'Votre proposition commerciale est prête',
-          `Le devis ${rows[0].quote_number} a été approuvé par Gabon Télévision. Vous pouvez consulter votre espace annonceur pour le retrouver.`,
-          `quote-approved-client:${id}`
-        );
-      }
+        const detail = details.rows[0];
+        if (detail?.assigned_to) {
+          await this.notifications.notifyUser(
+            String(detail.assigned_to), 'QUOTE_APPROVED', 'Devis approuvé par la direction',
+            `Le devis ${rows[0].quote_number} de la demande ${detail.reference} est approuvé.`,
+            detail.owner_email, `quote-approved:${id}`
+          );
+        }
+        if (detail?.client_email) {
+          await this.notifications.enqueueEmail(
+            String(detail.client_email), 'QUOTE_APPROVED', 'Votre proposition commerciale est prête',
+            `Le devis ${rows[0].quote_number} a été approuvé par Gabon Télévision. Vous pouvez consulter votre espace annonceur pour le retrouver.`,
+            `quote-approved-client:${id}`
+          );
+        }
+      });
       return { id, status: 'APPROVED' };
     } catch (e) { await client.query('ROLLBACK'); throw e; }
     finally { client.release(); }
@@ -438,27 +489,29 @@ export class QuoteWorkflowRepository {
         [rows[0].quote_request_id, actorId, `Devis ${rows[0].quote_number} marqué comme transmis au client.`]
       );
       await client.query('COMMIT');
-      const details = await this.db.query(
-        `SELECT qr.reference,qr.assigned_to,c.email AS client_email,u.email AS owner_email
-         FROM quote_request qr JOIN contact c ON c.id=qr.contact_id
-         LEFT JOIN "user" u ON u.id=qr.assigned_to WHERE qr.id=$1`,
-        [rows[0].quote_request_id]
-      );
-      const detail = details.rows[0];
-      if (detail?.client_email) {
-        await this.notifications.enqueueEmail(
-          String(detail.client_email), 'QUOTE_SENT', 'Votre devis GTV Media Sales est disponible',
-          `Le devis ${rows[0].quote_number} relatif à votre demande ${detail.reference} vous a été transmis. Connectez-vous à votre espace annonceur pour le consulter.`,
-          `quote-sent-client:${id}`
+      await this.bestEffortNotification('QUOTE_SENT_NOTIFICATION_FAILED', async () => {
+        const details = await this.db.query(
+          `SELECT qr.reference,qr.assigned_to,c.email AS client_email,u.email AS owner_email
+           FROM quote_request qr JOIN contact c ON c.id=qr.contact_id
+           LEFT JOIN "user" u ON u.id=qr.assigned_to WHERE qr.id=$1`,
+          [rows[0].quote_request_id]
         );
-      }
-      if (detail?.assigned_to) {
-        await this.notifications.notifyUser(
-          String(detail.assigned_to), 'QUOTE_SENT', 'Devis transmis au client',
-          `Le devis ${rows[0].quote_number} a été marqué comme transmis.`,
-          detail.owner_email, `quote-sent-commercial:${id}`
-        );
-      }
+        const detail = details.rows[0];
+        if (detail?.client_email) {
+          await this.notifications.enqueueEmail(
+            String(detail.client_email), 'QUOTE_SENT', 'Votre devis GTV Media Sales est disponible',
+            `Le devis ${rows[0].quote_number} relatif à votre demande ${detail.reference} vous a été transmis. Connectez-vous à votre espace annonceur pour le consulter.`,
+            `quote-sent-client:${id}`
+          );
+        }
+        if (detail?.assigned_to) {
+          await this.notifications.notifyUser(
+            String(detail.assigned_to), 'QUOTE_SENT', 'Devis transmis au client',
+            `Le devis ${rows[0].quote_number} a été marqué comme transmis.`,
+            detail.owner_email, `quote-sent-commercial:${id}`
+          );
+        }
+      });
       return { id, status: 'SENT' };
     } catch (e) { await client.query('ROLLBACK'); throw e; }
     finally { client.release(); }
@@ -467,6 +520,7 @@ export class QuoteWorkflowRepository {
   async decideQuote(token: string, quoteId: string, decision: 'ACCEPTED' | 'REFUSED', reason: string | null) {
     const tokenHash = createHash('sha256').update(token).digest('hex');
     const client = await this.db.connect();
+    let committed = false;
     try {
       await client.query('BEGIN');
       const { rows } = await client.query(
@@ -490,24 +544,29 @@ export class QuoteWorkflowRepository {
         [rows[0].quote_request_id, status, reason ?? `Le client a ${decision === 'ACCEPTED' ? 'accepté' : 'refusé'} le devis.`, JSON.stringify({ quoteId, decision })]
       );
       await client.query('COMMIT');
-      const details = await this.db.query(
-        `SELECT qr.assigned_to,u.email AS owner_email
-         FROM quote_request qr LEFT JOIN "user" u ON u.id=qr.assigned_to
-         WHERE qr.id=$1`,
-        [rows[0].quote_request_id]
-      );
-      const title = decision === 'ACCEPTED' ? 'Devis accepté par le client' : 'Devis refusé par le client';
-      const body = `Le client a ${decision === 'ACCEPTED' ? 'accepté' : 'refusé'} le devis ${rows[0].quote_number} (demande ${rows[0].reference}).`;
-      if (details.rows[0]?.assigned_to) {
-        await this.notifications.notifyUser(
-          String(details.rows[0].assigned_to), 'CLIENT_QUOTE_DECISION', title, body,
-          details.rows[0].owner_email, `quote-decision:${quoteId}`
+      committed = true;
+      try {
+        const details = await this.db.query(
+          `SELECT qr.assigned_to,u.email AS owner_email
+           FROM quote_request qr LEFT JOIN "user" u ON u.id=qr.assigned_to
+           WHERE qr.id=$1`,
+          [rows[0].quote_request_id]
         );
-      } else {
-        await this.notifications.notifyActiveCommercialTeam('CLIENT_QUOTE_DECISION', title, body, `quote-decision:${quoteId}`);
+        const title = decision === 'ACCEPTED' ? 'Devis accepté par le client' : 'Devis refusé par le client';
+        const body = `Le client a ${decision === 'ACCEPTED' ? 'accepté' : 'refusé'} le devis ${rows[0].quote_number} (demande ${rows[0].reference}).`;
+        if (details.rows[0]?.assigned_to) {
+          await this.notifications.notifyUser(
+            String(details.rows[0].assigned_to), 'CLIENT_QUOTE_DECISION', title, body,
+            details.rows[0].owner_email, `quote-decision:${quoteId}`
+          );
+        } else {
+          await this.notifications.notifyActiveCommercialTeam('CLIENT_QUOTE_DECISION', title, body, `quote-decision:${quoteId}`);
+        }
+      } catch (notificationError) {
+        console.error('[QUOTE_DECISION_NOTIFICATION_FAILED]', notificationError);
       }
       return { reference: String(rows[0].reference), quoteId, status: decision };
-    } catch (e) { await client.query('ROLLBACK'); throw e; }
+    } catch (e) { if (!committed) await client.query('ROLLBACK').catch(() => undefined); throw e; }
     finally { client.release(); }
   }
 
@@ -588,7 +647,7 @@ export class QuoteWorkflowRepository {
 
   async listMessages(reference: string) {
     const { rows } = await this.db.query(
-      `SELECT m.id,m.quote_request_id,m.author_type,m.body,m.created_at,qr.reference
+      `SELECT m.id,m.quote_request_id,m.author_type,m.body,m.created_at,m.read_at,qr.reference
        FROM message m
        JOIN quote_request qr ON qr.id=m.quote_request_id
        WHERE qr.reference=$1 AND qr.deleted_at IS NULL AND m.is_internal=FALSE
@@ -601,8 +660,73 @@ export class QuoteWorkflowRepository {
       authorType: String(row.author_type),
       body: String(row.body),
       createdAt: new Date(row.created_at).toISOString(),
+      readAt: row.read_at ? new Date(row.read_at).toISOString() : null,
       reference: String(row.reference),
     }));
+  }
+
+  async listConversations(ownerId: string) {
+    const { rows } = await this.db.query(
+      `SELECT qr.reference,qr.objective,qr.status,a.company_name,
+              latest.body AS last_message,latest.created_at AS last_message_at,
+              COALESCE(unread.message_count,0)::int AS unread_count
+       FROM quote_request qr
+       JOIN advertiser a ON a.id=qr.advertiser_id
+       LEFT JOIN LATERAL (
+         SELECT m.body,m.created_at FROM message m
+         WHERE m.quote_request_id=qr.id AND m.is_internal=FALSE
+         ORDER BY m.created_at DESC LIMIT 1
+       ) latest ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*) AS message_count FROM message m
+         WHERE m.quote_request_id=qr.id AND m.is_internal=FALSE
+           AND m.author_type='PROSPECT' AND m.read_at IS NULL
+       ) unread ON TRUE
+       WHERE qr.deleted_at IS NULL
+         AND (qr.assigned_to=$1 OR qr.assigned_to IS NULL)
+       ORDER BY COALESCE(latest.created_at,qr.submitted_at) DESC NULLS LAST
+       LIMIT 250`,
+      [ownerId]
+    );
+    return rows.map((row) => ({
+      reference: String(row.reference),
+      objective: row.objective as string | null,
+      status: String(row.status),
+      companyName: String(row.company_name),
+      lastMessage: row.last_message as string | null,
+      lastMessageAt: row.last_message_at ? new Date(row.last_message_at).toISOString() : null,
+      unreadCount: Number(row.unread_count),
+    }));
+  }
+
+  async canAccessConversation(reference: string, ownerId: string): Promise<boolean> {
+    const { rows } = await this.db.query(
+      `SELECT 1 FROM quote_request
+       WHERE reference=$1 AND deleted_at IS NULL
+         AND (assigned_to=$2 OR assigned_to IS NULL)
+       LIMIT 1`,
+      [reference,ownerId]
+    );
+    return rows.length > 0;
+  }
+
+  async markMessagesRead(reference: string, readerId: string) {
+    const { rows } = await this.db.query(
+      `UPDATE message m SET read_at=COALESCE(m.read_at,NOW())
+       FROM quote_request qr
+       WHERE qr.id=m.quote_request_id AND qr.reference=$1 AND qr.deleted_at IS NULL
+         AND m.author_type='PROSPECT' AND m.is_internal=FALSE
+       RETURNING m.id`,
+      [reference]
+    );
+    if (rows.length) {
+      await this.db.query(
+        `UPDATE notification SET read_at=COALESCE(read_at,NOW())
+         WHERE channel='internal' AND recipient_user_id=$1 AND event_code='CLIENT_MESSAGE'
+           AND payload->>'reference'=$2`,
+        [readerId,reference]
+      );
+    }
   }
 
   async addCommercialMessage(reference: string, actorId: string, body: string) {
@@ -642,6 +766,7 @@ export class QuoteWorkflowRepository {
       authorType: String(rows[0].author_type),
       body: String(rows[0].body),
       createdAt: new Date(rows[0].created_at).toISOString(),
+      readAt: null,
       reference,
     };
   }

@@ -3,12 +3,16 @@ import { createHash } from 'node:crypto';
 export interface QuotePdfLine {
   label: string;
   quantity: number;
+  unit?: string;
   unitPriceHT: number;
   discountPct: number;
   totalHT: number;
 }
 
 export interface QuotePdfData {
+  issuerName?: string;
+  issuerTaxId?: string | null;
+  issuerAddress?: string | null;
   quoteNumber: string;
   version: number;
   createdAt: string;
@@ -23,6 +27,9 @@ export interface QuotePdfData {
   currency: string;
   totalHT: number;
   tvaRate: number;
+  amountTva: number;
+  cssRate: number;
+  amountCss: number;
   totalTTC: number;
   conditions: string | null;
   lines: QuotePdfLine[];
@@ -60,8 +67,11 @@ function wrap(value: string, width: number): string[] {
 }
 
 export function buildQuotePdf(data: QuotePdfData): { buffer: Buffer; sha256: string } {
+  const issuerName = data.issuerName || 'GABON TELEVISION - GTV MEDIA SALES';
   const rows: string[] = [
-    'GABON TELEVISION - GTV MEDIA SALES',
+    safeText(issuerName),
+    ...(data.issuerAddress ? [safeText(data.issuerAddress)] : []),
+    ...(data.issuerTaxId ? [`Identifiant fiscal : ${safeText(data.issuerTaxId)}`] : []),
     'PROPOSITION COMMERCIALE',
     '',
     `DEVIS : ${safeText(data.quoteNumber)}    VERSION : ${data.version}`,
@@ -93,7 +103,8 @@ export function buildQuotePdf(data: QuotePdfData): { buffer: Buffer; sha256: str
     '',
     '----------------------------------------------------------------------------',
     `TOTAL HT : ${money(data.totalHT, data.currency)}`,
-    `TVA (${data.tvaRate.toFixed(2)} %) : ${money(data.totalTTC - data.totalHT, data.currency)}`,
+    `TVA (${data.tvaRate.toFixed(2)} %) : ${money(data.amountTva, data.currency)}`,
+    `CSS (${data.cssRate.toFixed(2)} %) : ${money(data.amountCss, data.currency)}`,
     `TOTAL TTC : ${money(data.totalTTC, data.currency)}`,
     '',
     'CONDITIONS COMMERCIALES',
@@ -101,7 +112,7 @@ export function buildQuotePdf(data: QuotePdfData): { buffer: Buffer; sha256: str
     '',
     'Ce document est une proposition commerciale. La diffusion est soumise a validation',
     'du devis et a la disponibilite effective des espaces publicitaires.',
-    'Gabon Television - GTV Media Sales',
+    safeText(issuerName),
   );
 
   const pages: string[][] = [];

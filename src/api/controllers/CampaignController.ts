@@ -44,7 +44,7 @@ export class CampaignController {
 
   list=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
     try{
-      const ownerFilter=req.user!.role==='COMMERCIAL'?'AND qr.assigned_to=$1':'';
+      const ownerFilter=req.user!.role==='COMMERCIAL'?'AND (qr.assigned_to=$1 OR qr.assigned_to IS NULL)':'';
       const params=req.user!.role==='COMMERCIAL'?[req.user!.id]:[];
       const {rows}=await this.db.query(
         `SELECT c.id,c.title,c.status,c.start_date,c.end_date,c.planned_budget_ht,c.billed_budget_ht,
@@ -79,7 +79,7 @@ export class CampaignController {
          FROM campaign c JOIN quote_request qr ON qr.id=c.quote_request_id
          JOIN advertiser a ON a.id=c.advertiser_id WHERE c.id=$1`,[req.params.id]);
       if(!rows[0])return next(Errors.notFound('campaign',req.params.id));
-      if(req.user!.role==='COMMERCIAL'&&String(rows[0].assigned_to ?? '')!==req.user!.id)
+      if(req.user!.role==='COMMERCIAL'&&rows[0].assigned_to&&String(rows[0].assigned_to)!==req.user!.id)
         return next(Errors.forbidden('accès à une campagne attribuée à un autre commercial'));
       const {rows:placements}=await this.db.query(
         `SELECT id,label,channel,daypart,planned_insertions,actual_insertions,estimated_grp,actual_grp,
@@ -109,7 +109,7 @@ export class CampaignController {
          FROM campaign c JOIN quote_request qr ON qr.id=c.quote_request_id
          JOIN contact ct ON ct.id=qr.contact_id WHERE c.id=$1 FOR UPDATE OF c`,[id]);
       if(!found.rows[0]){await client.query('ROLLBACK');return next(Errors.notFound('campaign',id));}
-      if(req.user!.role==='COMMERCIAL'&&String(found.rows[0].assigned_to ?? '')!==req.user!.id){
+      if(req.user!.role==='COMMERCIAL'&&found.rows[0].assigned_to&&String(found.rows[0].assigned_to)!==req.user!.id){
         await client.query('ROLLBACK');return next(Errors.forbidden('accès à une campagne attribuée à un autre commercial'));
       }
       const finalStatus=status??found.rows[0].status;
@@ -137,11 +137,15 @@ export class CampaignController {
       }
       await client.query('COMMIT');
       if(finalStatus==='COMPLETED'&&found.rows[0].status!=='COMPLETED'){
-        await this.notifications.notifyActiveCommercialTeam('CAMPAIGN_COMPLETED','Campagne terminée',
-          `La campagne ${found.rows[0].title} est marquée comme terminée.`,`campaign-complete:${id}`);
-        await this.notifications.enqueueEmail(String(found.rows[0].email),'CAMPAIGN_COMPLETED',
-          'Votre campagne publicitaire est terminée',`La campagne ${found.rows[0].title} est terminée. Votre rapport de performance est disponible dans votre espace client.`,
-          `campaign-complete-client:${id}`);
+        try {
+          await this.notifications.notifyActiveCommercialTeam('CAMPAIGN_COMPLETED','Campagne terminée',
+            `La campagne ${found.rows[0].title} est marquée comme terminée.`,`campaign-complete:${id}`);
+          await this.notifications.enqueueEmail(String(found.rows[0].email),'CAMPAIGN_COMPLETED',
+            'Votre campagne publicitaire est terminée',`La campagne ${found.rows[0].title} est terminée. Votre rapport de performance est disponible dans votre espace client.`,
+            `campaign-complete-client:${id}`);
+        } catch (notificationError) {
+          console.error('[CAMPAIGN_COMPLETION_NOTIFICATION_FAILED]', notificationError);
+        }
       }
       res.json({success:true,data:{id,status:finalStatus}});
     }catch(error){await client.query('ROLLBACK').catch(()=>undefined);next(error);}
@@ -156,7 +160,7 @@ export class CampaignController {
         [req.params.id]
       );
       if(!access.rows[0])return next(Errors.notFound('campaign',req.params.id));
-      if(req.user?.role==='COMMERCIAL'&&String(access.rows[0].assigned_to ?? '')!==req.user.id)
+      if(req.user?.role==='COMMERCIAL'&&access.rows[0].assigned_to&&String(access.rows[0].assigned_to)!==req.user.id)
         return next(Errors.forbidden('Cette campagne ne vous est pas attribuée.'));
       const data=await this.loadReport(req.params.id);
       if(!data)return next(Errors.notFound('campaign',req.params.id));

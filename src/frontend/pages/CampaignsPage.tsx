@@ -88,12 +88,12 @@ export function CampaignsPage(){
         {error&&<p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
         {notice&&<p role="status" className="rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
         <section className="grid gap-4 lg:grid-cols-[330px_1fr]">
-          <aside className="surface-card overflow-hidden">
+          <aside className="surface-card min-w-0 overflow-hidden">
             <div className="border-b border-slate-100 px-4 py-4"><h2 className="font-bold text-slate-900">Portefeuille des campagnes</h2><p className="mt-1 text-xs text-slate-500">{items.length} campagne(s)</p></div>
             {loading?<p className="p-6 text-center text-sm text-slate-500">Chargement…</p>:items.length===0?<p className="p-6 text-sm text-slate-500">Aucune campagne créée. Une campagne est ouverte automatiquement après acceptation d’un devis.</p>:(
-              <div className="max-h-[680px] divide-y divide-slate-100 overflow-y-auto">{items.map(item=>(
+              <div className="max-h-[42vh] divide-y divide-slate-100 overflow-y-auto lg:max-h-[680px]">{items.map(item=>(
                 <button key={item.id} type="button" onClick={()=>setSelectedId(item.id)} className={`block w-full px-4 py-4 text-left hover:bg-slate-50 ${selectedId===item.id?'bg-blue-50/70':''}`}>
-                  <div className="flex items-center justify-between gap-2"><strong className="text-sm text-slate-900">{item.title}</strong><span className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-bold">{item.status}</span></div>
+                  <div className="flex items-center justify-between gap-2"><strong className="min-w-0 break-words text-sm text-slate-900">{item.title}</strong><span className="shrink-0 rounded-full bg-slate-100 px-2 py-1 text-[10px] font-bold">{item.status}</span></div>
                   <p className="mt-1 text-xs text-slate-500">{item.advertiser} · {item.reference}</p>
                   <p className="mt-2 text-[11px] text-slate-400">{item.actualInsertions}/{item.plannedInsertions} diffusion(s) · {money(item.billedBudgetHT)} facturé</p>
                 </button>
@@ -103,7 +103,7 @@ export function CampaignsPage(){
           <section className="surface-card min-w-0 p-5 sm:p-6">
             {!detail?<div className="py-16 text-center text-sm text-slate-500">Sélectionnez une campagne pour consulter ses résultats.</div>:<>
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <div><p className="text-xs font-bold uppercase tracking-wide text-[#009A44]">{detail.reference} · {detail.company_name}</p><h2 className="mt-1 text-xl font-bold text-slate-900">{detail.title}</h2><p className="mt-1 text-xs text-slate-500">Prévision HT : {money(Number(detail.planned_budget_ht))}</p></div>
+                <div className="min-w-0"><p className="break-words text-xs font-bold uppercase tracking-wide text-[#009A44]">{detail.reference} · {detail.company_name}</p><h2 className="mt-1 break-words text-xl font-bold text-slate-900">{detail.title}</h2><p className="mt-1 text-xs text-slate-500">Prévision HT : {money(Number(detail.planned_budget_ht))}</p></div>
                 <button type="button" onClick={()=>void download()} className="rounded-lg border border-[#0055B8]/20 px-3 py-2 text-xs font-bold text-[#0055B8] hover:bg-blue-50">Télécharger le rapport PDF</button>
               </div>
               <div className="mt-5 grid gap-3 sm:grid-cols-3">

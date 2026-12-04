@@ -7,12 +7,13 @@
 import { useAuthStore } from '../store/authStore';
 
 const BASE_URL = import.meta.env.VITE_API_URL ?? '/api';
+const getStaffToken = () => sessionStorage.getItem('gtv_token');
 
 async function request<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<{ data: T; status: number }> {
-  const token = localStorage.getItem('gtv_token');
+  const token = getStaffToken();
 
   const res = await fetch(`${BASE_URL}${path}`, {
     ...options,
@@ -194,14 +195,25 @@ export interface ClientDto {
   id: string;
   name: string;
   sector: string | null;
+  contactName: string | null;
+  email: string | null;
+  phone: string | null;
+}
+
+export interface ClientInput {
+  name: string;
+  sector: string | null;
+  contactName: string;
+  email: string;
+  phone: string | null;
 }
 
 export const clientsApi = {
   list: () => request<ClientDto[]>('/clients'),
   listAdmin: () => request<AdminClientDto[]>('/admin/clients'),
-  create: (payload: { name: string; sector: string | null }) =>
+  create: (payload: ClientInput) =>
     request<AdminClientDto>('/admin/clients', { method: 'POST', body: JSON.stringify(payload) }),
-  update: (id: string, payload: { name: string; sector: string | null }) =>
+  update: (id: string, payload: ClientInput) =>
     request<AdminClientDto>(`/admin/clients/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   setActive: (id: string, isActive: boolean) =>
     request<{ id: string; isActive: boolean }>(`/admin/clients/${id}/active`, {
@@ -710,11 +722,26 @@ export interface QuoteVersionDto {
   totalHT: number;
   totalTTC: number;
   tvaRate: number;
+  cssRate: number;
   currency: string;
   validUntil: string | null;
   createdAt: string;
   approvedAt: string | null;
   sentAt: string | null;
+}
+
+export interface QuoteDocumentDto {
+  id: string;
+  number: string | null;
+  version: number;
+  status: string;
+  totalHT: number;
+  totalTTC: number;
+  currency: string;
+  validUntil: string | null;
+  createdAt: string;
+  reference: string;
+  companyName: string;
 }
 
 export interface CommercialTargetDto {
@@ -734,6 +761,7 @@ export interface CreatedQuoteDto {
   totalHT: number;
   totalTTC: number;
   tvaRate: number;
+  cssRate: number;
   currency: string;
   validUntil: string;
   status: string;
@@ -745,13 +773,25 @@ export interface QuoteMessageDto {
   authorType: 'PROSPECT' | 'SALES' | 'SYSTEM';
   body: string;
   createdAt: string;
+  readAt: string | null;
   reference: string;
+}
+
+export interface QuoteConversationDto {
+  reference: string;
+  objective: string | null;
+  status: string;
+  companyName: string;
+  lastMessage: string | null;
+  lastMessageAt: string | null;
+  unreadCount: number;
 }
 
 export const quoteWorkflowApi = {
   list: (search = '') => request<{ items: QuoteWorkflowDto[]; metrics: QuotePipelineMetrics }>(
     `/commercial/pipeline${search ? `?search=${encodeURIComponent(search)}` : ''}`
   ),
+  documents: () => request<QuoteDocumentDto[]>('/commercial/quotes'),
   users: () => request<CommercialUserDto[]>('/commercial/pipeline/users'),
   quoteVersions: (reference: string) => request<QuoteVersionDto[]>(`/commercial/pipeline/${encodeURIComponent(reference)}/quotes`),
   targets: (monthStart?: string) => request<CommercialTargetDto[]>(`/commercial/pipeline/targets${monthStart ? `?month=${encodeURIComponent(monthStart)}` : ''}`),
@@ -773,6 +813,7 @@ export const quoteWorkflowApi = {
     }),
   messages: (reference: string) =>
     request<QuoteMessageDto[]>(`/commercial/pipeline/${encodeURIComponent(reference)}/messages`),
+  conversations: () => request<QuoteConversationDto[]>('/commercial/conversations'),
   sendMessage: (reference: string, body: string) =>
     request<QuoteMessageDto>(`/commercial/pipeline/${encodeURIComponent(reference)}/messages`, {
       method: 'POST', body: JSON.stringify({ body }),
@@ -793,7 +834,7 @@ export const quoteWorkflowApi = {
 };
 
 export async function downloadQuotePdf(id: string, publicToken?: string): Promise<void> {
-  const token = localStorage.getItem('gtv_token');
+  const token = getStaffToken();
   const path = publicToken
     ? `/public/quotes/${encodeURIComponent(publicToken)}/${encodeURIComponent(id)}/pdf`
     : `/commercial/quotes/${encodeURIComponent(id)}/pdf`;
@@ -948,7 +989,7 @@ export const campaignsApi = {
 };
 
 export async function downloadProtectedPdf(path: string, fileName: string, clientToken?: string): Promise<void> {
-  const token = clientToken ?? localStorage.getItem('gtv_token');
+  const token = clientToken ?? getStaffToken();
   const response = await fetch(`${BASE_URL}${path}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
@@ -979,6 +1020,9 @@ export interface InvoiceDto {
   status: string;
   amount_ht: number;
   tva_rate: number;
+  amount_tva: number;
+  css_rate: number;
+  amount_css: number;
   amount_ttc: number;
   issued_at: string | null;
   due_date: string | null;
@@ -986,6 +1030,7 @@ export interface InvoiceDto {
   email: string;
   quote_number: string;
   paid_amount: number;
+  credited_amount: number;
   balance: number;
   payments: Array<{ id: string; amount: number; method: string; reference: string | null; paidAt: string }>;
 }
@@ -1013,6 +1058,86 @@ export const billingApi = {
     request<{ id: string; invoiceStatus: string; balance: number }>(`/billing/invoices/${encodeURIComponent(id)}/payments`, {
       method: 'POST', body: JSON.stringify(payload),
     }),
+};
+
+export interface BusinessOrderDto {
+  id: string;
+  order_number: string;
+  client_order_number: string;
+  quote_id?: string;
+  quote_number: string;
+  status: string;
+  amount_ht: number;
+  tva_rate: number;
+  amount_tva: number;
+  css_rate: number;
+  amount_css: number;
+  amount_ttc: number;
+  currency: string;
+  created_at: string;
+  company_name?: string;
+  reference?: string;
+}
+
+export type CreatedBusinessOrderDto = Omit<BusinessOrderDto, 'quote_number'>;
+
+export interface CreditNoteDto {
+  id: string;
+  credit_note_number: string;
+  invoice_id?: string;
+  invoice_number: string;
+  status: string;
+  amount_ht: number;
+  tva_rate: number;
+  amount_tva: number;
+  css_rate: number;
+  amount_css: number;
+  amount_ttc: number;
+  currency: string;
+  reason: string;
+  issued_at: string | null;
+  created_at: string;
+  company_name?: string;
+}
+
+export const businessOrdersApi = {
+  list: () => request<BusinessOrderDto[]>('/sales-orders'),
+  eligibleQuotes: () => request<EligibleOrderQuoteDto[]>('/sales-orders/eligible-quotes'),
+  create: (quoteId: string, clientOrderNumber: string) =>
+    request<CreatedBusinessOrderDto>('/sales-orders', {
+      method: 'POST', body: JSON.stringify({ quoteId, clientOrderNumber }),
+    }),
+};
+
+export interface EligibleOrderQuoteDto {
+  id: string;
+  quote_number: string;
+  total_ht: number;
+  total_ttc: number;
+  currency: string;
+  reference: string;
+  company_name: string;
+}
+
+export const creditNotesApi = {
+  list: () => request<CreditNoteDto[]>('/sales-credit-notes'),
+  create: (payload: { invoiceId: string; amountHT: number; reason: string }) =>
+    request<CreditNoteDto>('/sales-credit-notes', { method: 'POST', body: JSON.stringify(payload) }),
+  issue: (id: string) => request<CreditNoteDto>(`/sales-credit-notes/${encodeURIComponent(id)}/issue`, { method: 'PATCH' }),
+};
+
+export interface CommercialSettingsDto {
+  tvaRate: number;
+  cssRate: number;
+  businessName: string;
+  taxId: string;
+  address: string;
+}
+
+export const commercialSettingsApi = {
+  get: () => request<CommercialSettingsDto>('/admin/commercial-settings'),
+  update: (payload: CommercialSettingsDto) =>
+    request<CommercialSettingsDto>('/admin/commercial-settings', { method: 'PUT', body: JSON.stringify(payload) }),
 };
 
 // ── Portail client ────────────────────────────────────────────────────────────
@@ -1080,13 +1205,22 @@ export interface ClientPortalInvoiceDto {
   invoice_number: string;
   status: string;
   amount_ht: number;
+  tva_rate: number;
+  amount_tva: number;
+  css_rate: number;
+  amount_css: number;
   amount_ttc: number;
   paid_amount: number;
+  credited_amount: number;
   balance: number;
   due_date: string | null;
   reference: string;
   payments: Array<{ id: string; amount: number; method: string; reference: string | null; paidAt: string }>;
 }
+
+export interface ClientPortalOrderDto extends BusinessOrderDto {}
+
+export interface ClientPortalCreditNoteDto extends CreditNoteDto {}
 
 export interface ClientPortalDocumentDto {
   id: string;
@@ -1106,6 +1240,16 @@ export interface ClientPortalMessageDto {
   author_type: string;
   body: string;
   created_at: string;
+  read_at: string | null;
+  reference: string;
+}
+
+export interface ClientPortalNotificationDto {
+  id: string;
+  title: string;
+  body: string;
+  created_at: string;
+  read_at: string | null;
   reference: string;
 }
 
@@ -1118,14 +1262,27 @@ export const clientPortalApi = {
     request<{ token: string; email: string; expiresInDays: number }>('/client-portal/auth/verify', {
       method: 'POST', body: JSON.stringify({ challengeId, code }),
     }),
+  loginWithPassword: (email: string, password: string) =>
+    request<{ token: string; email: string; expiresInDays: number }>('/client-portal/auth/password', {
+      method: 'POST', body: JSON.stringify({ email, password }),
+    }),
+  changePassword: (token: string, payload: { currentPassword?: string; newPassword: string }) =>
+    clientPortalRequest<{ updated: boolean }>(token, '/client-portal/password', {
+      method: 'PUT', body: JSON.stringify(payload),
+    }),
   logout: (token: string) => clientPortalRequest<{ loggedOut: boolean }>(token, '/client-portal/auth/logout', { method: 'POST' }),
-  me: (token: string) => clientPortalRequest<{ email: string; contacts: Array<Record<string, string | null>> }>(token, '/client-portal/me'),
+  me: (token: string) => clientPortalRequest<{ email: string; contacts: Array<Record<string, string | null>>; passwordConfigured: boolean; authMethod: 'OTP' | 'PASSWORD' }>(token, '/client-portal/me'),
   requests: (token: string) => clientPortalRequest<ClientPortalRequestDto[]>(token, '/client-portal/requests'),
   quotes: (token: string) => clientPortalRequest<ClientPortalQuoteDto[]>(token, '/client-portal/quotes'),
   campaigns: (token: string) => clientPortalRequest<ClientPortalCampaignDto[]>(token, '/client-portal/campaigns'),
   invoices: (token: string) => clientPortalRequest<ClientPortalInvoiceDto[]>(token, '/client-portal/invoices'),
+  orders: (token: string) => clientPortalRequest<ClientPortalOrderDto[]>(token, '/client-portal/orders'),
+  creditNotes: (token: string) => clientPortalRequest<ClientPortalCreditNoteDto[]>(token, '/client-portal/credit-notes'),
   documents: (token: string) => clientPortalRequest<ClientPortalDocumentDto[]>(token, '/client-portal/documents'),
   messages: (token: string) => clientPortalRequest<ClientPortalMessageDto[]>(token, '/client-portal/messages'),
+  notifications: (token: string) => clientPortalRequest<ClientPortalNotificationDto[]>(token, '/client-portal/notifications'),
+  markMessagesRead: (token: string, reference: string) =>
+    clientPortalRequest<{ reference: string; read: boolean }>(token, `/client-portal/messages/${encodeURIComponent(reference)}/read`, { method: 'PATCH' }),
   sendMessage: (token: string, quoteRequestId: string, body: string) =>
     clientPortalRequest<ClientPortalMessageDto>(token, '/client-portal/messages', {
       method: 'POST', body: JSON.stringify({ quoteRequestId, body }),
@@ -1133,7 +1290,7 @@ export const clientPortalApi = {
 };
 
 export const notificationsApi = {
-  list: () => request<Array<{ id: string; title: string; body: string; event_code: string; created_at: string; read_at: string | null }>>('/notifications'),
+  list: () => request<Array<{ id: string; title: string; body: string; event_code: string; reference: string | null; created_at: string; read_at: string | null }>>('/notifications'),
   unreadCount: () => request<{ count: number }>('/notifications/unread-count'),
   markRead: (id: string) => request<{ id: string; read: boolean }>(`/notifications/${encodeURIComponent(id)}/read`, { method: 'PATCH' }),
 };

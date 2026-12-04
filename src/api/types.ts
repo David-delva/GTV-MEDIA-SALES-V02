@@ -36,6 +36,7 @@ declare global {
     interface Request {
       user?: AuthUser;
       clientPortalEmail?: string;
+      clientPortalAuthMethod?: 'OTP' | 'PASSWORD';
     }
   }
 }

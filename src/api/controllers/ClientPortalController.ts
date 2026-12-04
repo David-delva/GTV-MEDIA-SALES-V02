@@ -1,23 +1,29 @@
 import { Request,Response,NextFunction } from 'express';
 import { Pool } from 'pg';
 import { createHash,randomBytes,randomInt,randomUUID } from 'node:crypto';
+import bcrypt from 'bcrypt';
 import { Errors,AppError } from '../errors/AppError';
 import { sendVerificationCode } from '../../utils/smtpMailer';
 import { QuoteWorkflowRepository } from '../repositories/QuoteWorkflowRepository';
 import { buildQuotePdf } from '../../utils/quotePdf';
+import { SalesDocumentRepository } from '../repositories/SalesDocumentRepository';
+import { buildSalesDocumentPdf } from '../../utils/salesDocumentPdf';
 import { CampaignController } from './CampaignController';
 import { NotificationService } from '../services/NotificationService';
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const REFERENCE=/^GTV-\d{4}-[A-Z0-9_-]{8}$/i;
 
 export class ClientPortalController{
   private notifications:NotificationService;
   private quotes:QuoteWorkflowRepository;
   private campaigns:CampaignController;
+  private documents:SalesDocumentRepository;
   constructor(private readonly db:Pool){
     this.notifications=new NotificationService(db);
     this.quotes=new QuoteWorkflowRepository(db);
     this.campaigns=new CampaignController(db);
+    this.documents=new SalesDocumentRepository(db);
   }
 
   startAuth=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
@@ -79,10 +85,84 @@ export class ClientPortalController{
       await client.query(
         `INSERT INTO client_portal_session(token_hash,email,expires_at)
          VALUES($1,$2,NOW()+INTERVAL '30 days')`,[tokenHash,rows[0].email]);
+      await client.query('DELETE FROM client_portal_login_attempt WHERE attempt_key=$1',
+        [createHash('sha256').update(String(rows[0].email).toLowerCase()).digest('hex')]);
       await client.query('COMMIT');
       res.json({success:true,data:{token,email:String(rows[0].email),expiresInDays:30}});
     }catch(error){await client.query('ROLLBACK').catch(()=>undefined);next(error);}
     finally{client.release();}
+  };
+
+  passwordAuth=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
+    try{
+      const email=typeof req.body?.email==='string'?req.body.email.trim().toLowerCase():'';
+      const password=typeof req.body?.password==='string'?req.body.password:'';
+      if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>150||!password||Buffer.byteLength(password,'utf8')>72)
+        return next(Errors.validation({field:'email/password'}));
+      const attemptKey=createHash('sha256').update(email).digest('hex');
+      const blocked=await this.db.query(
+        `SELECT 1 FROM client_portal_login_attempt
+         WHERE attempt_key=$1 AND expires_at>NOW() AND attempt_count>=5`,[attemptKey]);
+      if(blocked.rows[0])return next(new AppError('CLIENT_PORTAL_LOGIN_LIMIT','Trop de tentatives. Réessayez dans 15 minutes.',429));
+      const {rows}=await this.db.query(
+        `SELECT p.password_hash FROM client_portal_credential p
+         JOIN contact c ON lower(c.email)=p.email
+         JOIN advertiser a ON a.id=c.advertiser_id
+         WHERE p.email=$1 AND c.deleted_at IS NULL AND a.deleted_at IS NULL LIMIT 1`,[email]);
+      const valid=await bcrypt.compare(password,rows[0]?.password_hash??'$2b$10$invalidhashtopreventtimingattack');
+      if(!rows[0]||!valid){
+        await this.db.query(
+          `INSERT INTO client_portal_login_attempt(attempt_key,attempt_count,expires_at)
+           VALUES($1,1,NOW()+INTERVAL '15 minutes')
+           ON CONFLICT(attempt_key) DO UPDATE SET
+             attempt_count=CASE WHEN client_portal_login_attempt.expires_at<=NOW() THEN 1 ELSE client_portal_login_attempt.attempt_count+1 END,
+             expires_at=CASE WHEN client_portal_login_attempt.expires_at<=NOW() THEN NOW()+INTERVAL '15 minutes' ELSE client_portal_login_attempt.expires_at END`,
+          [attemptKey]);
+        return next(new AppError('CLIENT_PORTAL_LOGIN_INVALID','Adresse e-mail ou mot de passe incorrect.',401));
+      }
+      await this.db.query('DELETE FROM client_portal_login_attempt WHERE attempt_key=$1',[attemptKey]);
+      const token=randomBytes(32).toString('base64url');
+      const tokenHash=createHash('sha256').update(token).digest('hex');
+      await this.db.query(
+        `INSERT INTO client_portal_session(token_hash,email,expires_at,auth_method)
+         VALUES($1,$2,NOW()+INTERVAL '30 days','PASSWORD')`,[tokenHash,email]);
+      res.json({success:true,data:{token,email,expiresInDays:30}});
+    }catch(error){next(error);}
+  };
+
+  changePassword=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
+    try{
+      const currentPassword=typeof req.body?.currentPassword==='string'?req.body.currentPassword:'';
+      const newPassword=typeof req.body?.newPassword==='string'?req.body.newPassword:'';
+      if(newPassword.length<12||Buffer.byteLength(newPassword,'utf8')>72)
+        return next(Errors.validation({field:'newPassword',message:'Le mot de passe doit contenir au moins 12 caractères et 72 octets maximum.'}));
+      const email=String(req.clientPortalEmail??'').toLowerCase();
+      const {rows}=await this.db.query('SELECT password_hash FROM client_portal_credential WHERE email=$1',[email]);
+      if(rows[0]&&req.clientPortalAuthMethod==='PASSWORD'&&
+        (!currentPassword||!await bcrypt.compare(currentPassword,String(rows[0].password_hash))))
+        return next(new AppError('CLIENT_PORTAL_CURRENT_PASSWORD_INVALID','Le mot de passe actuel est incorrect.',400));
+      const passwordHash=await bcrypt.hash(newPassword,12);
+      const token=req.headers.authorization?.slice(7)??'';
+      const tokenHash=createHash('sha256').update(token).digest('hex');
+      const client=await this.db.connect();
+      let transactionStarted=false;
+      try{
+        await client.query('BEGIN');transactionStarted=true;
+        await client.query(
+          `INSERT INTO client_portal_credential(email,password_hash,updated_at)
+           VALUES($1,$2,NOW())
+           ON CONFLICT(email) DO UPDATE SET password_hash=EXCLUDED.password_hash,updated_at=NOW()`,
+          [email,passwordHash]);
+        await client.query(
+          `UPDATE client_portal_session SET revoked_at=NOW()
+           WHERE lower(email)=lower($1) AND token_hash<>$2 AND revoked_at IS NULL`,[email,tokenHash]);
+        await client.query('COMMIT');transactionStarted=false;
+      }catch(error){
+        if(transactionStarted)await client.query('ROLLBACK').catch(()=>undefined);
+        throw error;
+      }finally{client.release();}
+      res.json({success:true,data:{updated:true}});
+    }catch(error){next(error);}
   };
 
   logout=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
@@ -105,10 +185,13 @@ export class ClientPortalController{
       const {rows}=await this.db.query(
         `SELECT c.full_name,c.email,c.phone,a.company_name,a.city,a.country
          FROM contact c JOIN advertiser a ON a.id=c.advertiser_id
-         WHERE lower(c.email)=lower($1) AND c.deleted_at IS NULL AND a.deleted_at IS NULL
+         WHERE lower(c.email)=lower($1) AND c.advertiser_id=qr.advertiser_id
+          AND c.deleted_at IS NULL AND a.deleted_at IS NULL
          ORDER BY a.company_name`,[req.clientPortalEmail]);
       if(!rows.length)return next(Errors.notFound('client_portal',String(req.clientPortalEmail)));
-      res.json({success:true,data:{email:req.clientPortalEmail,contacts:rows}});
+         const credential=await this.db.query('SELECT 1 FROM client_portal_credential WHERE email=lower($1)',[req.clientPortalEmail]);
+         res.json({success:true,data:{email:req.clientPortalEmail,contacts:rows,
+           passwordConfigured:Boolean(credential.rows[0]),authMethod:req.clientPortalAuthMethod??'OTP'}});
     }catch(error){next(error);}
   };
 
@@ -118,7 +201,9 @@ export class ClientPortalController{
       const {rows}=await this.db.query(
         `SELECT qr.id,qr.reference,qr.status,qr.objective,qr.submitted_at
          FROM quote_request qr JOIN contact c ON c.id=qr.contact_id
-         WHERE lower(c.email)=lower($1) AND c.deleted_at IS NULL AND qr.deleted_at IS NULL
+         JOIN advertiser a ON a.id=qr.advertiser_id
+         WHERE lower(c.email)=lower($1) AND c.advertiser_id=qr.advertiser_id
+           AND c.deleted_at IS NULL AND a.deleted_at IS NULL AND qr.deleted_at IS NULL
          ORDER BY qr.submitted_at DESC NULLS LAST LIMIT 200`,
         [req.clientPortalEmail]
       );
@@ -138,6 +223,7 @@ export class ClientPortalController{
          FROM quote q JOIN quote_request qr ON qr.id=q.quote_request_id
          JOIN contact c ON c.id=qr.contact_id
          WHERE lower(c.email)=lower($1) AND c.deleted_at IS NULL AND qr.deleted_at IS NULL
+           AND q.status <> 'DRAFT'
          ORDER BY q.created_at DESC`,[req.clientPortalEmail]);
       res.json({success:true,data:rows.map(row=>({...row,id:String(row.id),total_ht:Number(row.total_ht),total_ttc:Number(row.total_ttc),
         downloadUrl:`/client-portal/quotes/${row.id}/pdf`}))});
@@ -165,16 +251,23 @@ export class ClientPortalController{
   invoicesList=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
     try{
       const {rows}=await this.db.query(
-        `SELECT i.id,i.invoice_number,i.status,i.amount_ht,i.tva_rate,i.amount_ttc,i.issued_at,i.due_date,qr.reference,
+        `SELECT i.id,i.invoice_number,i.status,i.amount_ht,i.tva_rate,i.amount_tva,i.css_rate,i.amount_css,
+                i.amount_ttc,i.issued_at,i.due_date,qr.reference,
                 COALESCE(SUM(p.amount),0) AS paid_amount,
+                COALESCE((SELECT SUM(n.amount_ttc) FROM sales_credit_note n
+                  WHERE n.invoice_id=i.id AND n.status='ISSUED'),0) AS credited_amount,
                 COALESCE(json_agg(json_build_object('id',p.id,'amount',p.amount,'method',p.method,'reference',p.reference,'paidAt',p.paid_at))
                   FILTER(WHERE p.id IS NOT NULL),'[]'::json) AS payments
          FROM sales_invoice i JOIN quote_request qr ON qr.id=i.quote_request_id
          JOIN contact c ON c.id=qr.contact_id LEFT JOIN invoice_payment p ON p.invoice_id=i.id
-         WHERE lower(c.email)=lower($1) AND c.deleted_at IS NULL
+         WHERE lower(c.email)=lower($1) AND c.deleted_at IS NULL AND qr.deleted_at IS NULL
+           AND i.status <> 'DRAFT'
          GROUP BY i.id,qr.reference ORDER BY i.created_at DESC`,[req.clientPortalEmail]);
       res.json({success:true,data:rows.map(row=>({...row,id:String(row.id),amount_ht:Number(row.amount_ht),
-        amount_ttc:Number(row.amount_ttc),paid_amount:Number(row.paid_amount),balance:Math.max(0,Number(row.amount_ttc)-Number(row.paid_amount))}))});
+        tva_rate:Number(row.tva_rate),amount_tva:Number(row.amount_tva),css_rate:Number(row.css_rate),
+        amount_css:Number(row.amount_css),amount_ttc:Number(row.amount_ttc),
+        paid_amount:Number(row.paid_amount),credited_amount:Number(row.credited_amount),
+        balance:Math.max(0,Number(row.amount_ttc)-Number(row.paid_amount)-Number(row.credited_amount))}))});
     }catch(error){next(error);}
   };
 
@@ -199,9 +292,52 @@ export class ClientPortalController{
         `SELECT m.id,m.quote_request_id,m.author_type,m.body,m.created_at,m.read_at,qr.reference
          FROM message m JOIN quote_request qr ON qr.id=m.quote_request_id
          JOIN contact c ON c.id=qr.contact_id
-         WHERE lower(c.email)=lower($1) AND c.deleted_at IS NULL AND m.is_internal=FALSE
+         JOIN advertiser a ON a.id=qr.advertiser_id
+         WHERE lower(c.email)=lower($1) AND c.advertiser_id=qr.advertiser_id
+           AND c.deleted_at IS NULL AND a.deleted_at IS NULL
+           AND qr.deleted_at IS NULL AND m.is_internal=FALSE
          ORDER BY m.created_at ASC LIMIT 500`,[req.clientPortalEmail]);
       res.json({success:true,data:rows});
+    }catch(error){next(error);}
+  };
+
+  notificationsList=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
+    try{
+      const {rows}=await this.db.query(
+        `SELECT m.id,m.body,m.created_at,qr.reference
+         FROM message m JOIN quote_request qr ON qr.id=m.quote_request_id
+         JOIN contact c ON c.id=qr.contact_id JOIN advertiser a ON a.id=qr.advertiser_id
+         WHERE lower(c.email)=lower($1) AND c.advertiser_id=qr.advertiser_id
+           AND c.deleted_at IS NULL AND a.deleted_at IS NULL
+           AND qr.deleted_at IS NULL AND m.is_internal=FALSE
+           AND m.author_type='SALES' AND m.read_at IS NULL
+         ORDER BY m.created_at DESC LIMIT 50`,[req.clientPortalEmail]);
+      res.json({success:true,data:rows.map((row)=>({
+        id:String(row.id),title:'Nouveau message de GTV Media Sales',body:String(row.body),
+        created_at:new Date(row.created_at).toISOString(),read_at:null,reference:String(row.reference),
+      }))});
+    }catch(error){next(error);}
+  };
+
+  markMessagesRead=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
+    try{
+      const reference=req.params.reference;
+      if(!REFERENCE.test(reference))return next(Errors.validation({field:'reference'}));
+      const owned=await this.db.query(
+        `SELECT qr.id FROM quote_request qr
+         JOIN contact c ON c.id=qr.contact_id JOIN advertiser a ON a.id=qr.advertiser_id
+         WHERE qr.reference=$1 AND lower(c.email)=lower($2) AND c.advertiser_id=qr.advertiser_id
+           AND c.deleted_at IS NULL
+           AND a.deleted_at IS NULL AND qr.deleted_at IS NULL LIMIT 1`,
+        [reference,req.clientPortalEmail]
+      );
+      if(!owned.rows[0])return next(Errors.notFound('quote_request',reference));
+      await this.db.query(
+        `UPDATE message SET read_at=COALESCE(read_at,NOW())
+         WHERE quote_request_id=$1 AND author_type='SALES' AND is_internal=FALSE`,
+        [owned.rows[0].id]
+      );
+      res.json({success:true,data:{reference,read:true}});
     }catch(error){next(error);}
   };
 
@@ -210,21 +346,50 @@ export class ClientPortalController{
       const requestId=req.body?.quoteRequestId,body=typeof req.body?.body==='string'?req.body.body.trim():'';
       if(typeof requestId!=='string'||!UUID.test(requestId)||!body||body.length>4000)
         return next(Errors.validation({field:'message'}));
+      const ownerResult=await this.db.query(
+        `SELECT qr.assigned_to,qr.reference,u.email,u.role,u.is_active FROM quote_request qr
+         JOIN contact c ON c.id=qr.contact_id JOIN advertiser a ON a.id=qr.advertiser_id
+         LEFT JOIN "user" u ON u.id=qr.assigned_to
+         WHERE qr.id=$1 AND lower(c.email)=lower($2) AND c.advertiser_id=qr.advertiser_id
+           AND c.deleted_at IS NULL AND a.deleted_at IS NULL AND qr.deleted_at IS NULL`,
+        [requestId,req.clientPortalEmail]);
+      const owner=ownerResult.rows[0];
+      if(!owner)return next(Errors.notFound('quote_request',requestId));
+      if(owner.assigned_to && (owner.role!=='COMMERCIAL' || !owner.is_active)) {
+        return next(new AppError(
+          'CLIENT_MESSAGE_COMMERCIAL_REQUIRED',
+          'Cette demande doit être attribuée à un commercial actif avant de pouvoir envoyer un message.',
+          409
+        ));
+      }
       const {rows}=await this.db.query(
         `INSERT INTO message(quote_request_id,author_type,body,is_internal)
          SELECT qr.id,'PROSPECT',$3,FALSE FROM quote_request qr
-         JOIN contact c ON c.id=qr.contact_id
-         WHERE qr.id=$1 AND lower(c.email)=lower($2) AND qr.deleted_at IS NULL
+         JOIN contact c ON c.id=qr.contact_id JOIN advertiser a ON a.id=qr.advertiser_id
+         WHERE qr.id=$1 AND lower(c.email)=lower($2) AND c.advertiser_id=qr.advertiser_id
+           AND c.deleted_at IS NULL
+           AND a.deleted_at IS NULL AND qr.deleted_at IS NULL
          RETURNING id,quote_request_id,author_type,body,created_at`,
         [requestId,req.clientPortalEmail,body]);
       if(!rows[0])return next(Errors.notFound('quote_request',requestId));
-      const assigned=await this.db.query(
-        `SELECT qr.assigned_to,u.email FROM quote_request qr
-         LEFT JOIN "user" u ON u.id=qr.assigned_to WHERE qr.id=$1`,[requestId]);
-      if(assigned.rows[0]?.assigned_to)await this.notifications.notifyUser(
-        String(assigned.rows[0].assigned_to),'CLIENT_MESSAGE','Nouveau message client',
-        `Un annonceur a envoyé un message sur la demande ${requestId}.`,assigned.rows[0].email,`client-message:${rows[0].id}`);
-      res.status(201).json({success:true,data:rows[0]});
+      try {
+        if(owner.assigned_to) {
+          await this.notifications.notifyUser(
+            String(owner.assigned_to),'CLIENT_MESSAGE','Nouveau message client',
+            `Un client a envoyé un message sur la demande ${owner.reference}.`,owner.email,
+            `client-message:${rows[0].id}`,{reference:String(owner.reference)});
+        } else {
+          await this.notifications.notifyActiveCommercials(
+            'CLIENT_MESSAGE','Nouveau message client',
+            `Un client a envoyé un message sur la demande ${owner.reference}.`,
+            `client-message:${rows[0].id}`,String(owner.reference));
+        }
+      } catch (notificationError) {
+        console.error('[CLIENT_MESSAGE_NOTIFICATION_FAILED]', notificationError);
+      }
+      res.status(201).json({success:true,data:{
+        ...rows[0],read_at:null,reference:String(owner.reference),
+      }});
     }catch(error){next(error);}
   };
 
@@ -235,13 +400,40 @@ export class ClientPortalController{
       const {rows}=await this.db.query(
         `SELECT 1 FROM quote q JOIN quote_request qr ON qr.id=q.quote_request_id
          JOIN contact c ON c.id=qr.contact_id
-         WHERE q.id=$1 AND lower(c.email)=lower($2) AND qr.deleted_at IS NULL`,[id,req.clientPortalEmail]);
+        WHERE q.id=$1 AND lower(c.email)=lower($2) AND qr.deleted_at IS NULL
+          AND q.status <> 'DRAFT'`,[id,req.clientPortalEmail]);
       if(!rows[0])return next(Errors.notFound('quote',id));
       const data=await this.quotes.getQuotePdfData(id);
       const pdf=buildQuotePdf(data);
       res.setHeader('Content-Type','application/pdf');
       res.setHeader('Content-Disposition',`attachment; filename="${data.quoteNumber}.pdf"`);
       res.send(pdf.buffer);
+    }catch(error){next(error);}
+  };
+
+  invoicePdf=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
+    try{
+      if(!UUID.test(req.params.id))return next(Errors.validation({field:'id'}));
+      const data=await this.documents.invoice(req.params.id,{clientEmail:req.clientPortalEmail!});
+      if(!data)return next(Errors.notFound('invoice',req.params.id));
+      const pdf=buildSalesDocumentPdf(data);
+      res.setHeader('Content-Type','application/pdf');
+      res.setHeader('Content-Length',String(pdf.length));
+      res.setHeader('Content-Disposition',`attachment; filename="${data.number.replace(/[^A-Za-z0-9_-]/g,'_')}.pdf"`);
+      res.send(pdf);
+    }catch(error){next(error);}
+  };
+
+  orderPdf=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
+    try{
+      if(!UUID.test(req.params.id))return next(Errors.validation({field:'id'}));
+      const data=await this.documents.order(req.params.id,{clientEmail:req.clientPortalEmail!});
+      if(!data)return next(Errors.notFound('sales_order',req.params.id));
+      const pdf=buildSalesDocumentPdf(data);
+      res.setHeader('Content-Type','application/pdf');
+      res.setHeader('Content-Length',String(pdf.length));
+      res.setHeader('Content-Disposition',`attachment; filename="${data.number.replace(/[^A-Za-z0-9_-]/g,'_')}.pdf"`);
+      res.send(pdf);
     }catch(error){next(error);}
   };
 

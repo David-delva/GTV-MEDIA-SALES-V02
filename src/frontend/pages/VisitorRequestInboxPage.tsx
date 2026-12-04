@@ -70,8 +70,8 @@ export function VisitorRequestInboxContent() {
   };
 
   return (
-    <main className="mx-auto max-w-6xl px-5 py-7 lg:px-8">
-        <div className="mb-5 flex items-center justify-between gap-4">
+    <main className="mx-auto max-w-6xl px-4 py-6 sm:px-5 sm:py-7 lg:px-8">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-slate-500">Demandes de devis envoyées depuis l’espace public.</p>
           <button type="button" onClick={() => void loadRequests()} disabled={loading} className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50">
             Actualiser

@@ -16,7 +16,10 @@ describe('buildQuotePdf', () => {
     currency: 'XAF',
     totalHT: 100000,
     tvaRate: 0,
-    totalTTC: 100000,
+    amountTva: 0,
+    cssRate: 1,
+    amountCss: 1000,
+    totalTTC: 101000,
     conditions: 'Offre valable 30 jours.',
     lines: [{ label: 'Spot TV · PRIME', quantity: 10, unitPriceHT: 10000, discountPct: 0, totalHT: 100000 }],
   };
@@ -27,6 +30,7 @@ describe('buildQuotePdf', () => {
     expect(result.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(result.buffer.toString('latin1')).toContain('DEV-2026-000001');
     expect(result.buffer.toString('latin1')).toContain('TOTAL TTC');
+    expect(result.buffer.toString('latin1')).toContain('CSS \\(1.00 %\\)');
   });
 
   test('splits long quote content across pages', () => {

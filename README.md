@@ -1,14 +1,25 @@
-# GTV-MEDIA-SALES
+# GTV-MEDIA-SALES-V02
 
-## Espace commercial
+## Pages de l’application
 
-La page `/projects` affiche les indicateurs du portefeuille et les prochaines actions à échéance. Elle permet de rechercher, filtrer, trier et exporter les projets, de modifier les projets en brouillon et d’ajouter des rappels depuis leur espace de travail. Les transitions de statut des projets restent réservées à l’administration.
+- **Admin** : Dashboard, Devis, Commandes, Factures, Avoirs, Clients, Catalogues et tarifs, Paramétrage (Documents et taxe; Utilisateurs : créer, activer/désactiver et changer le mot de passe).
+- **Commercial** : Dashboard, Devis, Commandes, Factures, Avoirs, Clients, Catalogues et tarifs.
+- **Client** : Dashboard, création de devis, consultation des commandes/factures/avoirs, modification du mot de passe et consultation des catalogues et tarifs.
+- **Direction (`VIEWER`)** : Dashboard, Devis, Commandes, Factures, Avoirs, Clients et Catalogues et tarifs en lecture seule.
+
+Les listes et tableaux de bord concernés proposent l’export Excel `.xlsx` et PDF par impression. La création d’une demande de devis client reste accessible via `/campagne`; cette page et sa confirmation sont des étapes du parcours Devis, pas des rubriques de navigation supplémentaires. Le parcours campagne suit cinq étapes : découvrir et choisir les formats, décrire la campagne, vérifier le récapitulatif, vérifier l’adresse e-mail, puis transmettre la demande.
+
+Les rôles **ADMIN** et **COMMERCIAL** peuvent générer un devis depuis une demande client, créer un bon de commande depuis un devis accepté (avec la référence du bon client), créer une facture depuis un devis accepté, créer un avoir depuis une facture émise et créer une fiche client. La page Devis affiche les devis et permet leur création sans étapes de prospection ou de négociation. La création d’une fiche client demande le nom et l’e-mail du contact principal et lie cette fiche à un annonceur/contact utilisable par le portail. Le client ouvre `/espace-client`, saisit cette adresse et reçoit un code à usage unique; il peut ensuite définir son mot de passe dans son interface. Les anciennes fiches sans contact doivent être complétées par **ADMIN**. La modification et l’activation/désactivation des fiches clients restent réservées à **ADMIN**.
+
+La restructuration retire les pages et liens hors de cette fiche sans supprimer les API, migrations ni données existantes. Les sections techniques suivantes documentent des services serveur conservés; elles ne signifient pas que des écrans correspondants sont accessibles dans l’application.
 
 ## Espace d’administration
 
-La route `/admin` est réservée au rôle `ADMIN`. Elle regroupe les indicateurs, la gestion des grilles tarifaires, des comptes, des clients, des projets et des demandes visiteurs. Elle propose également la recherche, les filtres et l’export CSV des listes. Plusieurs grilles tarifaires peuvent être publiées simultanément. Une grille publiée peut être retirée du catalogue pour redevenir modifiable en brouillon, puis republiée ou archivée. Une seule grille publiée est désignée par défaut pour les projets internes. Les rôles et mots de passe peuvent être administrés sans révéler les mots de passe stockés. La désactivation d’un compte prend effet sur les requêtes suivantes et aucun changement de rôle ne peut supprimer le dernier administrateur actif.
+La route `/admin` est réservée au rôle `ADMIN`. Elle regroupe le tableau de bord, les clients, les catalogues et tarifs, ainsi que le paramétrage des documents, taxes et utilisateurs. Plusieurs grilles tarifaires peuvent être publiées simultanément. Les rôles et mots de passe peuvent être administrés sans révéler les mots de passe stockés. La désactivation d’un compte prend effet sur les requêtes suivantes et aucun changement de rôle ne peut supprimer le dernier administrateur actif.
 
-Appliquer les migrations dans l’ordre : `001` à `013` (la migration `012_quote_pdf_commercial_pipeline.sql` précède `013_audience_campaign_portal_notifications.sql`). La migration `005` garantit l’unicité des adresses e-mail sans distinction de casse et des lignes tarifaires sans support associé. La migration `006` ajoute l’état actif/inactif des clients. La migration `007` permet de révoquer les sessions existantes après une réinitialisation de mot de passe. La migration `008` ajoute les actions de suivi et rappels des projets. La migration `009` permet de publier plusieurs grilles tarifaires tout en désignant une grille par défaut pour les projets internes.
+Appliquer les migrations dans l’ordre : `001` à `018` (la migration `012_quote_pdf_commercial_pipeline.sql` précède `013_audience_campaign_portal_notifications.sql`). La migration `005` garantit l’unicité des adresses e-mail sans distinction de casse et des lignes tarifaires sans support associé. La migration `006` ajoute l’état actif/inactif des clients. La migration `007` permet de révoquer les sessions existantes après une réinitialisation de mot de passe. La migration `008` ajoute les actions de suivi et rappels des projets. La migration `009` permet de publier plusieurs grilles tarifaires tout en désignant une grille par défaut pour les projets internes. La migration `014_quote_created_at.sql` ajoute l’horodatage des devis utilisé par le portail et le pipeline. La migration `015_auth_login_attempts.sql` stocke les compteurs partagés de limitation des connexions. La migration `016_orders_credit_notes_settings.sql` ajoute les bons de commande, les avoirs, les paramètres documentaires, les identifiants client par mot de passe et la limitation de leurs tentatives de connexion. La migration `017_css_tax_and_document_snapshots.sql` ajoute le taux et le montant CSS, initialise son réglage à 1 % et conserve à 0 % les nouveaux champs CSS des documents historiques. La migration `018_client_portal_access.sql` relie les fiches client à leur annonceur et à leur contact principal pour permettre la connexion au portail.
+
+La TVA reste configurable selon le paramétrage existant; la CSS est configurable et initialisée à 1 %. Les deux taux sont enregistrés sur chaque nouveau devis, puis recopiés sur le bon de commande et la facture; les avoirs utilisent les mêmes taux que la facture d’origine. Les taux des documents historiques ne sont pas recalculés. L’administrateur doit vérifier et configurer le taux de TVA applicable dans **Paramétrage · Documents et taxe**. Les factures et bons de commande disposent d’un PDF individuel avec lignes, taxes, totaux, coordonnées disponibles et filigrane « BROUILLON » tant que le document n’est pas finalisé.
 
 Pour remplir une base locale de démonstration avec des clients, projets et demandes fictifs, exécuter `db/seeds/002_admin_demo_workflow.sql` après les migrations et le seed `001_demo_fictif.sql`. Pour ajouter les 20 grilles brouillon et les options de format `AUTRE` fictives, exécuter ensuite `db/seeds/003_demo_other_rate_cards.sql`. Les seeds sont réexécutables sans remplacer les enregistrements existants; les contacts utilisent le domaine réservé `example.invalid`.
 
@@ -41,7 +52,7 @@ La migration `011_ad_inventory.sql` ajoute la programmation des capacités publi
 - La fermeture ou la réduction d'un créneau est bloquée lorsqu'elle rendrait incohérentes les réservations actives.
 - L'inventaire est accessible aux rôles ADMIN et COMMERCIAL; la création et la modification des capacités sont réservées à ADMIN.
 
-Le tableau de bord `/direction` est accessible aux rôles ADMIN et VIEWER. Il présente les devis acceptés et envoyés, les demandes reçues, les résultats des projets et le taux d'occupation de l'inventaire. Les montants sont des montants HT de devis; ils ne représentent pas des paiements encaissés.
+Le tableau de bord `/direction` est accessible aux rôles ADMIN et VIEWER. Il présente en lecture seule les indicateurs de devis, clients et activité commerciale. Les montants sont des montants HT de devis; ils ne représentent pas des paiements encaissés.
 
 ## Intelligence audience, campagnes et espace annonceur
 
@@ -55,7 +66,7 @@ La migration `013_audience_campaign_portal_notifications.sql` ajoute :
 
 ### Import des audiences
 
-Depuis `/audience-donnees` (ADMIN), importer un fichier CSV ou Excel `.xlsx` (8 Mo maximum, 20 000 lignes maximum), vérifier la prévisualisation et corriger chaque anomalie avant activation. Colonnes obligatoires : `format_code, daypart, channel, period_start, period_end, source, target_segment`. Colonnes facultatives : `grp, reach_pct, affinity_index`. Les dates Excel sérialisées ou au format ISO sont prises en charge. Une activation ajoute une version et ne supprime jamais les mesures précédentes. Le moteur de scoring conserve la provenance du jeu de données utilisé.
+Le service d’import d’audience est conservé côté serveur, mais son écran n’est pas exposé dans la navigation actuelle. Il accepte des lots CSV ou Excel `.xlsx` (8 Mo maximum, 20 000 lignes maximum) avec les colonnes obligatoires `format_code, daypart, channel, period_start, period_end, source, target_segment` et les colonnes facultatives `grp, reach_pct, affinity_index`.
 
 ### Suivi des campagnes et rapports
 
@@ -63,8 +74,8 @@ L'acceptation d'un devis ouvre une campagne et initialise les placements à part
 
 ### Portail annonceur et documents
 
-Le portail est disponible à `/espace-client`. L'accès se fait par code OTP envoyé à l'adresse déjà connue dans le dossier annonceur. Les sessions sont stockées sous forme de hachage et peuvent être révoquées à la déconnexion. Les documents existants sont téléchargeables uniquement si leur chemin relatif est situé dans `DOCUMENT_STORAGE_DIR`; ne placez jamais ce répertoire sous `public/`. Définir `DOCUMENT_STORAGE_DIR` dans `.env` et conserver les chemins `document.file_path` relatifs à ce répertoire.
+Le portail est disponible à `/espace-client`. L'accès se fait par code OTP envoyé à l'adresse déjà connue dans le dossier annonceur. Les sessions sont stockées sous forme de hachage et peuvent être révoquées à la déconnexion. La rubrique **Messages** permet au client d'échanger avec le commercial en charge; pour une demande non attribuée, l'équipe commerciale active peut répondre. Un message entrant apparaît dans la cloche de notifications. Les documents existants sont téléchargeables uniquement si leur chemin relatif est situé dans `DOCUMENT_STORAGE_DIR`; ne placez jamais ce répertoire sous `public/`. Définir `DOCUMENT_STORAGE_DIR` dans `.env` et conserver les chemins `document.file_path` relatifs à ce répertoire.
 
 ### Notifications
 
-Les notifications internes apparaissent dans la cloche de l'application. Les e-mails sont placés dans une file et traités par le serveur; SMTP utilise les variables `SMTP_HOST`, `SMTP_PORT=465`, `SMTP_USER`, `SMTP_PASSWORD` et `SMTP_FROM`. Les notifications WhatsApp ne sont pas activées dans cette version.
+La cloche du portail et celle de l'espace **Commercial** actualisent les messages toutes les 15 secondes. Le son fourni dans `public/notifications/` est désactivé par défaut; l'utilisateur peut l'activer depuis la cloche après interaction avec la page, conformément aux restrictions de lecture automatique du navigateur. Les conversations sont réservées aux clients et aux commerciaux; les administrateurs et la direction n'y ont pas accès. La file de notifications e-mail est conservée côté serveur et utilise les variables `SMTP_HOST`, `SMTP_PORT=465`, `SMTP_USER`, `SMTP_PASSWORD` et `SMTP_FROM`. Les notifications WhatsApp ne sont pas activées dans cette version.

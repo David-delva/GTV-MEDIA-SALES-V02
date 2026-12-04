@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ScoreBadge } from '../components/ui/ScoreBadge';
 import { VisitorShell } from '../components/ui/AppShell';
 import { visitorApi } from '../services/api';
@@ -31,6 +31,13 @@ const CATEGORY_LABELS: Record<string, string> = {
   AUTRE: 'Autres formats',
 };
 const CATEGORY_ORDER = ['SPOT', 'PARRAINAGE', 'HABILLAGE', 'AUTRE'];
+const CAMPAIGN_STEPS = [
+  'Découvrez et choisissez les formats',
+  'Décrivez votre campagne',
+  'Vérifiez',
+  'Vérifier l’e-mail',
+  'Transmettez votre demande',
+] as const;
 
 type BriefState = {
   objective: string;
@@ -81,6 +88,8 @@ const optionKey = (line: Pick<VisitorCatalogLine, 'formatId' | 'daypart' | 'chan
 
 export function VisitorCampaignPage() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const prefilledEmail = (location.state as { email?: unknown } | null)?.email;
   const [catalog, setCatalog] = useState<VisitorCatalogDto | null>(null);
   const [brief, setBrief] = useState<BriefState>(EMPTY_BRIEF);
   const [contact, setContact] = useState<ContactState>(EMPTY_CONTACT);
@@ -91,7 +100,7 @@ export function VisitorCampaignPage() {
   const [scores, setScores] = useState<ScoredOptionDto[]>([]);
   const [step, setStep] = useState(1);
   const [emailStage, setEmailStage] = useState<EmailStage>('email');
-  const [emailDraft, setEmailDraft] = useState('');
+  const [emailDraft, setEmailDraft] = useState(typeof prefilledEmail === 'string' ? prefilledEmail : '');
   const [challengeEmail, setChallengeEmail] = useState('');
   const [emailChallengeId, setEmailChallengeId] = useState<string | null>(null);
   const [emailVerificationToken, setEmailVerificationToken] = useState<string | null>(null);
@@ -280,7 +289,7 @@ export function VisitorCampaignPage() {
         setExistingClient(false);
         setEmailStage('personal');
       }
-      setStep(1);
+      setStep(4);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Le code est invalide ou a expiré.');
     } finally {
@@ -304,7 +313,7 @@ export function VisitorCampaignPage() {
     }
     setContact({ ...contact, fullName: `${firstName} ${lastName}`, email: challengeEmail });
     setError(null);
-    setStep(1);
+    setStep(4);
     setEmailStage('campaign');
   };
 
@@ -317,7 +326,7 @@ export function VisitorCampaignPage() {
     setExistingClient(false);
     setContact(EMPTY_CONTACT);
     setEmailStage('email');
-    setStep(1);
+    setStep(4);
     setError(null);
   };
 
@@ -331,10 +340,13 @@ export function VisitorCampaignPage() {
     if (!emailChallengeId || !emailVerificationToken) {
       setError('Vérifiez votre adresse e-mail avant de transmettre la demande.');
       setEmailStage('email');
+      setStep(4);
       return;
     }
     if (!contact.fullName.trim() || (!existingClient && !contact.phone.trim()) || !contact.email.trim()) {
       setError('Vos coordonnées vérifiées sont incomplètes. Vérifiez votre profil.');
+      setEmailStage('personal');
+      setStep(4);
       return;
     }
     setSubmitting(true);
@@ -388,8 +400,8 @@ export function VisitorCampaignPage() {
   return (
     <VisitorShell>
       <main className="mx-auto max-w-5xl px-5 py-8 lg:px-8">
-        <Link to="/" className="text-xs font-semibold text-slate-400 transition hover:text-[#0055B8]">
-          ← Accueil
+        <Link to="/espace-client" className="text-xs font-semibold text-slate-400 transition hover:text-[#0055B8]">
+          ← Espace client
         </Link>
         <section className="relative mt-5 overflow-hidden rounded-2xl bg-[#00338D] px-6 py-7 text-white shadow-[0_20px_50px_rgba(7,27,58,0.16)] sm:px-9 sm:py-9">
           <div className="pointer-events-none absolute -right-14 -top-20 h-64 w-64 rounded-full border-[34px] border-white/[0.05]" />
@@ -398,10 +410,10 @@ export function VisitorCampaignPage() {
           <div className="relative max-w-3xl">
             <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#FCD116]">Gabon Télévisions · Espace annonceurs</p>
             <h1 className="mt-3 text-3xl font-bold leading-tight tracking-tight sm:text-4xl">
-              Construisons votre prochaine campagne.
+              Créer une demande de devis.
             </h1>
             <p className="mt-3 max-w-2xl text-sm leading-6 text-white/80 sm:text-base">
-              Découvrez les formats proposés dans notre catalogue, composez une première sélection et partagez votre brief. Un commercial GTV reviendra vers vous pour confirmer les options et préparer un devis.
+              Consultez les formats du catalogue, partagez votre besoin et transmettez votre demande. Un commercial GTV préparera une proposition adaptée.
             </p>
             <div className="mt-6 flex flex-wrap gap-2 text-xs font-semibold">
               <span className="rounded-full border border-white/15 bg-white/10 px-3 py-1.5">Sans compte</span>
@@ -411,38 +423,23 @@ export function VisitorCampaignPage() {
           </div>
         </section>
 
-        {emailStage === 'campaign' ? (
-          <div className="mt-6" aria-label={`Étape ${step} sur 4`}>
-            <div className="mb-2 flex items-center justify-between text-xs font-semibold text-slate-400">
-              <span>Votre parcours annonceur · {contact.email}</span>
-              <button type="button" onClick={changeEmail} className="text-[#0055B8] hover:underline">Changer d’e-mail</button>
+        <div className="mt-6" aria-label={`Étape ${step} sur 5`}>
+            <div className="mb-2 flex items-center justify-between gap-3 text-xs font-semibold text-slate-400">
+              <span className="truncate">{contact.email ? `Votre demande de devis · ${contact.email}` : 'Préparez votre demande de devis'}</span>
+              <span className="shrink-0">Étape {step} sur 5</span>
             </div>
-            <div className="grid grid-cols-4 gap-2">
-              {['Découvrir', 'Brief', 'Récapitulatif', 'Finalisation'].map((label, index) => (
+            <div className="grid grid-cols-5 gap-2">
+              {CAMPAIGN_STEPS.map((label, index) => (
                 <div key={label}>
                   <div className={`h-1.5 rounded-full ${index + 1 <= step ? 'bg-[#0055B8]' : 'bg-slate-200'}`} />
-                  <p className={`mt-2 hidden text-[11px] font-semibold sm:block ${index + 1 === step ? 'text-[#0055B8]' : 'text-slate-400'}`}>
+                  <p className={`mt-2 hidden break-words text-[10px] font-semibold sm:block ${index + 1 === step ? 'text-[#0055B8]' : 'text-slate-400'}`}>
                     {label}
                   </p>
                 </div>
               ))}
             </div>
-          </div>
-        ) : (
-          <div className="mt-6" aria-label="Vérification de votre adresse e-mail">
-            <div className="mb-2 flex items-center justify-between text-xs font-semibold text-slate-400">
-              <span>Avant de composer votre campagne</span>
-              <span>{emailStage === 'email' ? 'Étape 1 sur 2' : 'Étape 2 sur 2'}</span>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className={`h-1.5 rounded-full ${emailStage === 'email' ? 'bg-[#0055B8]' : 'bg-[#009A44]'}`} />
-              <div className={`h-1.5 rounded-full ${emailStage === 'personal' ? 'bg-[#0055B8]' : 'bg-slate-200'}`} />
-            </div>
-            <p className="mt-2 text-[11px] font-semibold text-slate-500">
-              {emailStage === 'email' ? 'Adresse e-mail' : 'Informations personnelles'}
-            </p>
-          </div>
-        )}
+            <p className="mt-2 text-[11px] font-semibold text-[#0055B8] sm:hidden">{CAMPAIGN_STEPS[step - 1]}</p>
+        </div>
 
         {error && (
           <div role="alert" className="mt-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -450,9 +447,9 @@ export function VisitorCampaignPage() {
           </div>
         )}
 
-        {emailStage === 'email' && (
+        {step === 4 && emailStage === 'email' && (
           <section className="surface-card mt-6 p-5 sm:p-7">
-            <SectionHeading number="01" title="Commençons par votre e-mail" description="Nous vérifions votre adresse pour retrouver un profil existant ou préparer vos informations personnelles." />
+            <SectionHeading number="04" title="Vérifiez votre adresse e-mail" description="Un code à usage unique nous permet de confirmer votre adresse et de retrouver vos coordonnées si vous avez déjà un profil annonceur." />
             <form onSubmit={startEmailVerification} className="mt-6 max-w-xl space-y-4">
               <Field label="Adresse e-mail" required>
                 <input
@@ -505,12 +502,15 @@ export function VisitorCampaignPage() {
                 </div>
               </form>
             )}
+            <button type="button" onClick={() => setStep(3)} className="mt-5 h-11 rounded-lg border border-slate-200 px-5 text-sm font-semibold text-slate-600 hover:bg-slate-50">
+              Retour au récapitulatif
+            </button>
           </section>
         )}
 
-        {emailStage === 'personal' && (
+        {step === 4 && emailStage === 'personal' && (
           <form onSubmit={submitPersonalInfo} className="surface-card mt-6 p-5 sm:p-7">
-            <SectionHeading number="02" title="Vos informations personnelles" description="Ces informations seront utilisées pour traiter ce devis. La mémorisation du profil est facultative." />
+            <SectionHeading number="04" title="Complétez vos coordonnées" description="Votre adresse e-mail est vérifiée. Ces informations permettront à l’équipe GTV de traiter votre demande." />
             <div className="mt-6 grid gap-5 sm:grid-cols-2">
               <Field label="Adresse e-mail" required>
                 <input className="form-control cursor-not-allowed bg-slate-100 text-slate-500" type="email" value={contact.email} readOnly aria-readonly="true" />
@@ -541,13 +541,37 @@ export function VisitorCampaignPage() {
               <span><strong>Mémoriser mes informations pour mes prochains devis.</strong> Cette option est facultative. Sans cette option, les informations restent associées à la demande de devis pour permettre son traitement.</span>
             </label>
             <div className="mt-7 flex flex-col-reverse justify-between gap-3 sm:flex-row">
-              <button type="button" onClick={changeEmail} className="h-11 rounded-lg border border-slate-200 px-5 text-sm font-semibold text-slate-600 hover:bg-slate-50">Modifier l’adresse e-mail</button>
-              <button type="submit" className="h-11 rounded-lg bg-[#0055B8] px-5 text-sm font-bold text-white transition hover:bg-[#00338D]">Continuer vers les offres</button>
+              <button type="button" onClick={() => setStep(3)} className="h-11 rounded-lg border border-slate-200 px-5 text-sm font-semibold text-slate-600 hover:bg-slate-50">Retour au récapitulatif</button>
+              <button type="submit" className="h-11 rounded-lg bg-[#0055B8] px-5 text-sm font-bold text-white transition hover:bg-[#00338D]">Continuer vers l’envoi</button>
             </div>
           </form>
         )}
 
-        {emailStage === 'campaign' && step === 2 && (
+        {step === 4 && emailStage === 'campaign' && (
+          <section className="surface-card mt-6 p-5 sm:p-7">
+            <SectionHeading number="04" title="Adresse e-mail vérifiée" description="Votre adresse e-mail et vos coordonnées sont prêtes. Vous pouvez passer à la transmission de votre demande." />
+            <div className="mt-6 grid gap-4 rounded-xl border border-emerald-100 bg-emerald-50/60 p-4 sm:grid-cols-2">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-emerald-800">E-mail vérifié</p>
+                <p className="mt-1 break-all text-sm font-semibold text-slate-800">{contact.email}</p>
+              </div>
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-emerald-800">Contact</p>
+                <p className="mt-1 text-sm font-semibold text-slate-800">{contact.fullName}</p>
+              </div>
+            </div>
+            <div className="mt-6 flex flex-col-reverse justify-between gap-3 sm:flex-row">
+              <button type="button" onClick={() => setStep(3)} className="h-11 rounded-lg border border-slate-200 px-5 text-sm font-semibold text-slate-600 hover:bg-slate-50">
+                Retour au récapitulatif
+              </button>
+              <button type="button" onClick={() => setStep(5)} className="h-11 rounded-lg bg-[#0055B8] px-5 text-sm font-bold text-white transition hover:bg-[#00338D]">
+                Continuer pour transmettre
+              </button>
+            </div>
+          </section>
+        )}
+
+        {step === 2 && (
           <section className="surface-card mt-6 p-5 sm:p-7">
             <SectionHeading number="02" title="Parlez-nous de votre campagne" description="Indiquez votre objectif et les informations que vous connaissez. Les champs facultatifs peuvent rester vides." />
 
@@ -635,7 +659,7 @@ export function VisitorCampaignPage() {
           </section>
         )}
 
-        {emailStage === 'campaign' && step === 1 && (
+        {step === 1 && (
           <section className="mt-6 pb-24 lg:pb-0">
             <div className="mb-5 flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
               <div>
@@ -966,12 +990,12 @@ export function VisitorCampaignPage() {
           </section>
         )}
 
-        {emailStage === 'campaign' && step === 3 && (
+        {step === 3 && (
           <section className="surface-card mt-6 p-5 sm:p-7">
             <SectionHeading
               number="03"
-              title="Votre première sélection"
-              description="Vérifiez les formats et les quantités avant de transmettre vos coordonnées."
+              title="Vérifiez votre demande"
+              description="Contrôlez les formats, les quantités et les informations de votre campagne avant de vérifier votre adresse e-mail."
             />
 
             {selectedLines.length === 0 ? (
@@ -1017,6 +1041,31 @@ export function VisitorCampaignPage() {
               </div>
             )}
 
+            <div className="mt-5 grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Objectif</p>
+                <p className="mt-1 text-sm font-semibold text-slate-800">
+                  {OBJECTIVES.find(([value]) => value === brief.objective)?.[1] ?? 'Non précisé'}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Audience</p>
+                <p className="mt-1 text-sm font-semibold text-slate-800">{brief.targetSegment || 'Non précisée'}</p>
+              </div>
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Période</p>
+                <p className="mt-1 text-sm font-semibold text-slate-800">
+                  {brief.periodStart || brief.periodEnd ? `${brief.periodStart || '—'} → ${brief.periodEnd || '—'}` : 'Non précisée'}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Budget indicatif</p>
+                <p className="mt-1 text-sm font-semibold text-slate-800">
+                  {brief.budgetHT ? formatMoney(Number(brief.budgetHT), 'XAF') : 'Non précisé'}
+                </p>
+              </div>
+            </div>
+
             <div className="mt-5 rounded-lg border border-amber-100 bg-amber-50 px-4 py-3 text-xs leading-5 text-amber-900">
               Le classement et le montant sont indicatifs. Les scores reposent sur les données disponibles; l’équipe GTV confirmera les options, tarifs et disponibilités.
             </div>
@@ -1034,15 +1083,15 @@ export function VisitorCampaignPage() {
                 onClick={() => setStep(4)}
                 className="h-11 rounded-lg bg-[#0055B8] px-5 text-sm font-bold text-white transition hover:bg-[#00338D]"
               >
-                Continuer vers mes coordonnées
+                Vérifier mon adresse e-mail
               </button>
             </div>
           </section>
         )}
 
-        {emailStage === 'campaign' && step === 4 && (
+        {step === 5 && emailStage === 'campaign' && (
           <form onSubmit={submitRequest} className="surface-card mt-6 p-5 sm:p-7">
-            <SectionHeading number="04" title="Finalisez votre demande" description="Votre adresse a été vérifiée. Contrôlez les coordonnées associées à votre demande puis transmettez votre brief à l’équipe GTV." />
+            <SectionHeading number="05" title="Transmettez votre demande" description="Vérifiez les coordonnées et le récapitulatif, puis transmettez votre brief à l’équipe GTV." />
             <div className="mt-6 grid gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Adresse e-mail vérifiée</p>
@@ -1063,7 +1112,7 @@ export function VisitorCampaignPage() {
             </div>
 
             {!existingClient && (
-              <button type="button" onClick={() => setEmailStage('personal')} className="mt-3 text-xs font-semibold text-[#0055B8] hover:underline">
+              <button type="button" onClick={() => { setEmailStage('personal'); setStep(4); }} className="mt-3 text-xs font-semibold text-[#0055B8] hover:underline">
                 Modifier mes informations personnelles
               </button>
             )}
@@ -1109,11 +1158,11 @@ export function VisitorCampaignPage() {
             </div>
 
             <div className="mt-7 flex flex-col-reverse justify-between gap-3 sm:flex-row">
-              <button type="button" onClick={() => setStep(3)} className="h-11 rounded-lg border border-slate-200 px-5 text-sm font-semibold text-slate-600 hover:bg-slate-50">
-                Retour au récapitulatif
+              <button type="button" onClick={() => setStep(4)} className="h-11 rounded-lg border border-slate-200 px-5 text-sm font-semibold text-slate-600 hover:bg-slate-50">
+                Retour à la vérification e-mail
               </button>
               <button type="submit" disabled={submitting} className="h-11 rounded-lg bg-[#0055B8] px-5 text-sm font-bold text-white transition hover:bg-[#00338D] disabled:cursor-wait disabled:opacity-60">
-                {submitting ? 'Envoi en cours…' : 'Envoyer ma demande de devis'}
+                {submitting ? 'Transmission en cours…' : 'Transmettre ma demande'}
               </button>
             </div>
           </form>

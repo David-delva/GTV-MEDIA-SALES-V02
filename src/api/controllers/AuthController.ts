@@ -8,7 +8,8 @@ import { Request, Response, NextFunction } from 'express';
 import { Pool } from 'pg';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
-import { Errors } from '../errors/AppError';
+import { createHash } from 'node:crypto';
+import { AppError, Errors } from '../errors/AppError';
 import type { ApiResponse, AuthUser } from '../types';
 
 export class AuthController {
@@ -22,10 +23,17 @@ export class AuthController {
         return next(Errors.validation({ required: ['email', 'password'] }));
       }
 
+      const normalizedEmail = email.trim().toLowerCase();
+      const identityKey = createHash('sha256').update(`identity:${req.ip}:${normalizedEmail}`).digest('hex');
+      const identityAttempts = await this.incrementLoginAttempts(identityKey);
+      if (identityAttempts > 10) {
+        return next(new AppError('LOGIN_RATE_LIMITED', 'Trop de tentatives. Réessayez dans quelques minutes.', 429));
+      }
+
       const { rows } = await this.db.query(
         `SELECT id, email, name, role, password_hash, password_version
          FROM "user" WHERE lower(email) = $1 AND is_active = TRUE LIMIT 1`,
-        [email.trim().toLowerCase()]
+        [normalizedEmail]
       );
 
       const user = rows[0];
@@ -36,10 +44,12 @@ export class AuthController {
         : await bcrypt.compare(password, '$2b$10$invalidhashtopreventtimingattack'); // dummy
 
       if (!user || !passwordMatch) {
-        return next(new (await import('../errors/AppError')).AppError(
+        return next(new AppError(
           'INVALID_CREDENTIALS', 'Email ou mot de passe incorrect', 401
         ));
       }
+
+      await this.db.query('DELETE FROM auth_login_attempt WHERE attempt_key = $1', [identityKey]);
 
       const JWT_SECRET = process.env.JWT_SECRET;
       if (!JWT_SECRET) throw new Error('JWT_SECRET non configuré');
@@ -65,4 +75,23 @@ export class AuthController {
       next(err);
     }
   };
+
+  private async incrementLoginAttempts(attemptKey: string): Promise<number> {
+    const { rows } = await this.db.query(
+      `INSERT INTO auth_login_attempt (attempt_key, attempt_count, expires_at)
+       VALUES ($1, 1, NOW() + INTERVAL '15 minutes')
+       ON CONFLICT (attempt_key) DO UPDATE SET
+         attempt_count = CASE
+           WHEN auth_login_attempt.expires_at <= NOW() THEN 1
+           ELSE auth_login_attempt.attempt_count + 1
+         END,
+         expires_at = CASE
+           WHEN auth_login_attempt.expires_at <= NOW() THEN NOW() + INTERVAL '15 minutes'
+           ELSE auth_login_attempt.expires_at
+         END
+       RETURNING attempt_count`,
+      [attemptKey]
+    );
+    return Number(rows[0]?.attempt_count ?? 0);
+  }
 }

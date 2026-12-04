@@ -12,10 +12,11 @@ export function authenticateClientPortal(db:Pool){
     try{
       const hash=createHash('sha256').update(token).digest('hex');
       const {rows}=await db.query(
-        `SELECT email FROM client_portal_session WHERE token_hash=$1
+        `SELECT email,auth_method FROM client_portal_session WHERE token_hash=$1
          AND revoked_at IS NULL AND expires_at>NOW()`,[hash]);
       if(!rows[0])return next(new AppError('CLIENT_PORTAL_UNAUTHENTICATED','Session expirée. Reconnectez-vous.',401));
       req.clientPortalEmail=String(rows[0].email);
+      req.clientPortalAuthMethod=rows[0].auth_method==='PASSWORD'?'PASSWORD':'OTP';
       await db.query('UPDATE client_portal_session SET last_used_at=NOW() WHERE token_hash=$1',[hash]);
       next();
     }catch(error){next(error);}

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppShell } from '../components/ui/AppShell';
 import { executiveDashboardApi, type ExecutiveDashboardDto } from '../services/api';
+import { downloadXlsx, printTableAsPdf } from '../../utils/exports';
 
 const quoteLabels: Record<string, string> = {
   DRAFT: 'Brouillon',
@@ -59,21 +60,35 @@ export function ExecutiveDashboardPage() {
       { label: 'Devis acceptés · HT', value: formatMoney(item.acceptedAmountHT, data.currency), detail: `${item.acceptedQuotes} devis acceptés`, accent: 'text-emerald-700' },
       { label: 'Pipeline · devis envoyés', value: formatMoney(item.sentPipelineHT, data.currency), detail: `${item.sentQuotes} devis en attente de décision`, accent: 'text-[#0055B8]' },
       { label: 'Conversion des devis', value: `${item.quoteConversionRate.toLocaleString('fr-FR')} %`, detail: 'Acceptés / (envoyés + acceptés)', accent: 'text-slate-900' },
-      { label: 'Demandes à traiter', value: String(item.requestsPending), detail: `${item.requestsTotal} demandes reçues sur la période`, accent: 'text-slate-900' },
-      { label: 'Occupation inventaire', value: `${item.inventoryOccupancyRate.toLocaleString('fr-FR')} %`, detail: `${item.inventoryAvailable} unité(s) disponibles`, accent: 'text-slate-900' },
-      { label: 'Projets gagnés · portefeuille', value: String(item.projectsWon), detail: `${item.projectsOpen} projets ouverts actuellement`, accent: 'text-emerald-700' },
     ];
   }, [data]);
+  const exportDashboard = (format: 'xlsx' | 'pdf') => {
+    if (!data) return;
+    const headers = ['Indicateur', 'Valeur', 'Détail'];
+    const rows = [
+      ...kpis.map((item) => [item.label, item.value, item.detail]),
+      ...data.quoteStatuses.map((item) => [`Devis · ${quoteLabels[item.status] ?? item.status}`, item.count, '']),
+      ...data.commercialPerformance.map((item) => [`Commercial · ${item.name}`, item.acceptedAmountHT, `${item.acceptedQuotes} accepté(s) sur ${item.sentQuotes} envoyé(s)`]),
+    ];
+    try {
+      if (format === 'xlsx') downloadXlsx('tableau-direction-gtv.xlsx', 'Direction', headers, rows);
+      else printTableAsPdf('Tableau de bord direction', headers, rows);
+    } catch (exportError) {
+      setError(exportError instanceof Error ? exportError.message : 'Export du tableau de bord impossible.');
+    }
+  };
 
   return (
-    <AppShell eyebrow="Pilotage stratégique · Direction" title="Tableau de bord décisionnel">
+    <AppShell eyebrow="Direction · Consultation" title="Dashboard">
       <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-5 lg:px-8">
         <div className="flex flex-wrap items-end justify-between gap-3">
-          <div><p className="text-sm text-slate-500">Suivi des devis, de la performance commerciale, des projets et de l’occupation publicitaire.</p><p className="mt-1 text-xs text-slate-400">Les montants affichés correspondent aux devis HT acceptés ou envoyés, pas aux encaissements bancaires.</p></div>
+          <div><p className="text-sm text-slate-500">Consultation des devis et de l’activité commerciale sur la période sélectionnée.</p><p className="mt-1 text-xs text-slate-400">Les montants affichés correspondent aux devis HT acceptés ou envoyés, pas aux encaissements bancaires.</p></div>
           <form onSubmit={(event) => { event.preventDefault(); void load(); }} className="flex flex-wrap items-end gap-2">
             <label className="text-xs font-semibold text-slate-500">Du<input type="date" value={from} onChange={(event) => setFrom(event.target.value)} className="form-control mt-1" /></label>
             <label className="text-xs font-semibold text-slate-500">Au<input type="date" min={from} value={to} onChange={(event) => setTo(event.target.value)} className="form-control mt-1" /></label>
             <button type="submit" disabled={loading} className="rounded-lg bg-[#0055B8] px-4 py-2.5 text-xs font-bold text-white disabled:opacity-50">{loading ? 'Actualisation…' : 'Actualiser'}</button>
+            <button type="button" disabled={!data} onClick={() => exportDashboard('xlsx')} className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs font-bold text-[#0055B8] disabled:opacity-50">Excel</button>
+            <button type="button" disabled={!data} onClick={() => exportDashboard('pdf')} className="rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-xs font-bold text-[#0055B8] disabled:opacity-50">PDF</button>
           </form>
         </div>
 
@@ -134,10 +149,6 @@ export function ExecutiveDashboardPage() {
               </article>
             </section>
 
-            <section className="surface-card p-5 sm:p-6">
-              <div className="mb-4"><p className="text-xs font-bold uppercase tracking-wide text-[#0055B8]">Inventaire commercialisable</p><h2 className="mt-1 text-lg font-bold text-slate-900">Occupation par support</h2><p className="text-xs text-slate-400">Capacité ouverte sur la période sélectionnée, déduction faite des maintiens non expirés et des réservations confirmées.</p></div>
-              {data.inventoryBySupport.length === 0 ? <Empty text="Aucun créneau publicitaire programmé sur cette période." /> : <div className="grid gap-4 md:grid-cols-2">{data.inventoryBySupport.map((item) => <div key={item.label} className="rounded-xl border border-slate-100 p-4"><div className="flex items-center justify-between gap-3"><strong className="text-sm text-slate-800">{item.label}</strong><span className="text-sm font-bold text-slate-900">{item.occupancyRate.toLocaleString('fr-FR')} %</span></div><div className="mt-3 h-2 rounded-full bg-slate-100"><div className="h-2 rounded-full bg-[#009A44]" style={{ width: `${Math.min(100, item.occupancyRate)}%` }} /></div><p className="mt-2 text-xs text-slate-500">{item.reserved} réservée(s) · {item.available} disponible(s) sur {item.capacity}</p></div>)}</div>}
-            </section>
           </>
         )}
       </main>

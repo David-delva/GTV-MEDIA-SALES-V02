@@ -15,7 +15,7 @@ import {
 import { AppShell } from '../components/ui/AppShell';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../store/authStore';
-import { downloadCsv } from '../../utils/csv';
+import { downloadXlsx, printTableAsPdf } from '../../utils/exports';
 
 const STATUS_LABELS: Record<string, { label: string; color: string }> = {
   DRAFT:        { label: 'Brouillon',    color: 'bg-gray-100 text-gray-600' },
@@ -348,18 +348,27 @@ export function ProjectListPage() {
               <button
                 type="button"
                 disabled={!visibleProjects.length}
-                onClick={() => downloadCsv('projets-gtv.csv',
-                  ['Référence', 'Titre', 'Annonceur', 'Statut', 'Budget cible XAF', 'Début de campagne', 'Fin de campagne', 'Dernière activité'],
+                onClick={() => downloadXlsx('projets-gtv.xlsx','Projets',
+                  ['Référence','Titre','Annonceur','Statut','Budget cible XAF','Début de campagne','Fin de campagne','Dernière activité'],
                   visibleProjects.map((project) => [
-                    project.reference, project.title, project.clientName,
-                    STATUS_LABELS[project.status]?.label ?? project.status,
-                    project.budgetTarget, project.campaignStart, project.campaignEnd,
-                    project.updatedAt.slice(0, 10),
+                    project.reference,project.title,project.clientName,
+                    STATUS_LABELS[project.status]?.label??project.status,
+                    project.budgetTarget,project.campaignStart,project.campaignEnd,project.updatedAt.slice(0,10),
                   ]))}
                 className="h-11 rounded-lg border border-slate-200 px-3 text-xs font-bold text-[#0055B8] hover:bg-[#eef3fb] disabled:opacity-40"
-              >
-                Exporter CSV
-              </button>
+              >Excel</button>
+              <button
+                type="button"
+                disabled={!visibleProjects.length}
+                onClick={() => printTableAsPdf('Projets commerciaux',
+                  ['Référence','Titre','Annonceur','Statut','Budget cible XAF','Début de campagne','Fin de campagne','Dernière activité'],
+                  visibleProjects.map((project) => [
+                    project.reference,project.title,project.clientName,
+                    STATUS_LABELS[project.status]?.label??project.status,
+                    project.budgetTarget,project.campaignStart,project.campaignEnd,project.updatedAt.slice(0,10),
+                  ]))}
+                className="h-11 rounded-lg border border-slate-200 px-3 text-xs font-bold text-[#0055B8] hover:bg-[#eef3fb] disabled:opacity-40"
+              >PDF</button>
               <p className="text-xs text-slate-500 sm:col-span-4">{visibleProjects.length} projet(s) affiché(s) sur {projects.length}.</p>
             </section>
 
@@ -430,7 +439,7 @@ export function ProjectListPage() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="create-project-title"
-            className="max-h-[calc(100vh-2rem)] w-full max-w-xl overflow-y-auto rounded-2xl bg-white shadow-2xl"
+            className="max-h-[calc(100dvh-2rem)] w-full max-w-xl overflow-y-auto rounded-2xl bg-white shadow-2xl"
           >
             <header className="flex items-start justify-between border-b border-slate-100 px-4 py-5 sm:px-6">
               <div>

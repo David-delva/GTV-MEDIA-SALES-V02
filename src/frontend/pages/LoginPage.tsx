@@ -35,7 +35,7 @@ export function LoginPage() {
       if (!res.ok) throw new ApiError(body.error?.code, body.error?.message, res.status);
 
       login(body.data.token, body.data.user);
-      navigate(body.data.user.role === 'ADMIN' ? '/admin' : '/projects', { replace: true });
+      navigate(body.data.user.role === 'ADMIN' ? '/admin' : body.data.user.role === 'VIEWER' ? '/direction' : '/dashboard-commercial', { replace: true });
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Identifiants incorrects');
     } finally {
@@ -43,7 +43,7 @@ export function LoginPage() {
     }
   };
 
-  if (isAuthenticated) return <Navigate to={user?.role === 'ADMIN' ? '/admin' : '/projects'} replace />;
+  if (isAuthenticated) return <Navigate to={user?.role === 'ADMIN' ? '/admin' : user?.role === 'VIEWER' ? '/direction' : '/dashboard-commercial'} replace />;
 
   return (
     <div className="relative min-h-screen overflow-hidden bg-[#00338D]">
@@ -141,10 +141,10 @@ export function LoginPage() {
             </form>
 
             <Link
-              to="/"
+              to="/espace-client"
               className="mt-4 inline-flex h-11 w-full items-center justify-center rounded-lg border border-slate-200 bg-white px-4 text-sm font-bold text-slate-600 transition hover:border-[#0055B8]/30 hover:bg-[#eef3fb] hover:text-[#0055B8]"
             >
-              ← Retour à l’accueil
+              Accéder à l’espace client
             </Link>
           </div>
         </main>

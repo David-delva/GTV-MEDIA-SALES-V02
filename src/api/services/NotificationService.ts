@@ -4,13 +4,20 @@ import { sendNotificationEmail } from '../../utils/smtpMailer';
 export class NotificationService {
   constructor(private readonly db: Pool) {}
 
-  async enqueueInternal(userId: string, eventCode: string, title: string, body: string, dedupeKey?: string) {
+  async enqueueInternal(
+    userId: string,
+    eventCode: string,
+    title: string,
+    body: string,
+    dedupeKey?: string,
+    metadata: { reference?: string } = {}
+  ) {
     await this.db.query(
       `INSERT INTO notification(channel,template_code,recipient,payload,status,sent_at,
          recipient_user_id,title,body,event_code,dedupe_key)
        VALUES('internal',$2,$1,$3::jsonb,'SENT',NOW(),$1,$4,$5,$2,$6)
        ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
-      [userId,eventCode,JSON.stringify({eventCode}),title,body,dedupeKey ?? null]
+      [userId,eventCode,JSON.stringify({eventCode,...metadata}),title,body,dedupeKey ?? null]
     );
   }
 
@@ -24,9 +31,28 @@ export class NotificationService {
     );
   }
 
-  async notifyUser(userId: string, eventCode: string, title: string, body: string, email?: string | null, dedupeKey?: string) {
-    await this.enqueueInternal(userId,eventCode,title,body,dedupeKey ? `${dedupeKey}:internal` : undefined);
+  async notifyUser(
+    userId: string,
+    eventCode: string,
+    title: string,
+    body: string,
+    email?: string | null,
+    dedupeKey?: string,
+    metadata: { reference?: string } = {}
+  ) {
+    await this.enqueueInternal(userId,eventCode,title,body,dedupeKey ? `${dedupeKey}:internal` : undefined,metadata);
     if(email) await this.enqueueEmail(email,eventCode,title,body,dedupeKey ? `${dedupeKey}:email` : undefined);
+  }
+
+  async notifyActiveCommercials(eventCode: string,title: string,body: string,dedupeKey: string,reference: string) {
+    const { rows } = await this.db.query(
+      `SELECT id,email FROM "user" WHERE is_active=TRUE AND role='COMMERCIAL'`
+    );
+    for(const user of rows) {
+      await this.notifyUser(
+        String(user.id),eventCode,title,body,String(user.email),`${dedupeKey}:${user.id}`,{reference}
+      );
+    }
   }
 
   async notifyActiveCommercialTeam(eventCode: string,title: string,body: string,dedupeKey: string) {

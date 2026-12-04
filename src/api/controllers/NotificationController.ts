@@ -8,7 +8,7 @@ export class NotificationController {
   list = async (req:Request,res:Response,next:NextFunction):Promise<void> => {
     try {
       const {rows}=await this.db.query(
-        `SELECT id,title,body,event_code,created_at,read_at
+        `SELECT id,title,body,event_code,payload->>'reference' AS reference,created_at,read_at
          FROM notification WHERE channel='internal' AND recipient_user_id=$1
          ORDER BY created_at DESC LIMIT 50`,[req.user!.id]
       );

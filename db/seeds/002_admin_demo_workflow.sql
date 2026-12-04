@@ -127,4 +127,35 @@ FROM (VALUES
 WHERE EXISTS (SELECT 1 FROM rate_card WHERE status = 'ACTIVE')
 ON CONFLICT DO NOTHING;
 
+-- The accepted demo request must have a real accepted quote so the campaign
+-- trigger can create the corresponding campaign and placements.
+INSERT INTO quote (
+    id, quote_request_id, version, quote_number, total_ht, tva_rate, total_ttc,
+    currency, valid_until, conditions, validity_days, status, sent_at
+)
+SELECT
+    '96000000-0000-4000-8000-000000000007'::uuid,
+    qr.id, 1, 'DEV-2026-DEMO-007', 600000,
+    COALESCE((SELECT (value #>> '{}')::numeric FROM setting WHERE key = 'tva_rate' LIMIT 1), 0),
+    600000 * (1 + COALESCE((SELECT (value #>> '{}')::numeric FROM setting WHERE key = 'tva_rate' LIMIT 1), 0) / 100),
+    'XAF', DATE '2027-04-30',
+    'Offre de démonstration acceptée par le client.', 30, 'SENT', NOW() - INTERVAL '1 day'
+FROM quote_request qr
+WHERE qr.id = '95000000-0000-4000-8000-000000000007'::uuid
+ON CONFLICT DO NOTHING;
+
+INSERT INTO quote_line (id, quote_id, label, format_id, quantity, unit_price_ht, discount_pct, total_ht, sort_order)
+SELECT
+    '97000000-0000-4000-8000-000000000007'::uuid,
+    '96000000-0000-4000-8000-000000000007'::uuid,
+    'Spot 30 secondes - DEMO_FICTIF',
+    '20000000-0000-4000-8000-000000000001'::uuid,
+    1, 600000, 0, 600000, 0
+WHERE EXISTS (SELECT 1 FROM quote WHERE id = '96000000-0000-4000-8000-000000000007'::uuid)
+ON CONFLICT DO NOTHING;
+
+UPDATE quote
+SET status = 'ACCEPTED', client_decision_at = COALESCE(client_decision_at, NOW())
+WHERE id = '96000000-0000-4000-8000-000000000007'::uuid AND status = 'SENT';
+
 COMMIT;

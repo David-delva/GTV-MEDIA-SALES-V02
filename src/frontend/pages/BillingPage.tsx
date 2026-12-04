@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AppShell } from '../components/ui/AppShell';
-import { billingApi, type EligibleQuoteDto, type InvoiceDto } from '../services/api';
+import { billingApi, downloadProtectedPdf, type EligibleQuoteDto, type InvoiceDto } from '../services/api';
+import { downloadXlsx, printTableAsPdf } from '../../utils/exports';
 
 const METHODS = [
   {value:'BANK_TRANSFER',label:'Virement bancaire'},
@@ -53,6 +54,12 @@ export function BillingPage(){
     finally{setSaving(false);}
   };
 
+  const downloadInvoice=async(invoice:InvoiceDto)=>{
+    setError(null);
+    try{await downloadProtectedPdf(`/billing/invoices/${encodeURIComponent(invoice.id)}/pdf`,`${invoice.invoice_number}.pdf`);}
+    catch(e){setError(e instanceof Error?e.message:'Téléchargement de la facture impossible.');}
+  };
+
   const openPayment=(invoice:InvoiceDto)=>{
     setPaymentInvoice(invoice);setAmount(String(invoice.balance));setMethod('BANK_TRANSFER');setReference('');setNotes('');
   };
@@ -70,6 +77,16 @@ export function BillingPage(){
 
   const totalDue=invoices.reduce((sum,item)=>sum+Math.max(0,item.balance),0);
   const paidTotal=invoices.reduce((sum,item)=>sum+item.paid_amount,0);
+  const exportInvoices=(format:'xlsx'|'pdf')=>{
+    const headers=['Facture','Client','Devis','Montant TTC','Payé','Avoirs','Solde','Statut'];
+    const rows=invoices.map((i)=>[i.invoice_number,i.company_name,i.quote_number,i.amount_ttc,i.paid_amount,i.credited_amount,i.balance,i.status]);
+    try {
+      if(format==='xlsx')downloadXlsx('factures-gtv.xlsx','Factures',headers,rows);
+      else printTableAsPdf('Registre des factures',headers,rows);
+    } catch (exportError) {
+      setError(exportError instanceof Error?exportError.message:'Export des factures impossible.');
+    }
+  };
 
   return(
     <AppShell eyebrow="Finance · Administration et commercial" title="Facturation et paiements">
@@ -102,24 +119,24 @@ export function BillingPage(){
         </section>
 
         <section className="surface-card overflow-hidden">
-          <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4"><div><h2 className="font-bold text-slate-900">Registre des factures</h2><p className="mt-1 text-xs text-slate-500">Factures, montants encaissés et restes à payer.</p></div><button type="button" onClick={()=>void load()} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600">Actualiser</button></div>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-4 py-4 sm:px-5"><div className="min-w-0"><h2 className="font-bold text-slate-900">Registre des factures</h2><p className="mt-1 text-xs text-slate-500">Factures, montants encaissés, avoirs émis et restes à payer.</p></div><div className="flex flex-wrap gap-2"><button type="button" disabled={!invoices.length} onClick={()=>exportInvoices('xlsx')} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-[#0055B8] disabled:opacity-40">Exporter Excel</button><button type="button" disabled={!invoices.length} onClick={()=>exportInvoices('pdf')} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-[#0055B8] disabled:opacity-40">Exporter PDF</button><button type="button" onClick={()=>void load()} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600">Actualiser</button></div></div>
           {loading?<p className="p-8 text-center text-sm text-slate-500">Chargement…</p>:invoices.length===0?<p className="p-8 text-center text-sm text-slate-500">Aucune facture enregistrée.</p>:(
             <div className="overflow-x-auto"><table className="w-full min-w-[980px] text-left text-sm">
-              <thead className="bg-slate-50 text-[10px] uppercase text-slate-400"><tr><th className="px-5 py-3">Facture / client</th><th>Devis</th><th>Montant TTC</th><th>Payé</th><th>Solde</th><th>Échéance</th><th>Statut</th><th>Actions</th></tr></thead>
+              <thead className="bg-slate-50 text-[10px] uppercase text-slate-400"><tr><th className="px-5 py-3">Facture / client</th><th>Devis</th><th>Montant TTC</th><th>Payé</th><th>Avoirs</th><th>Solde</th><th>Échéance</th><th>Statut</th><th>Actions</th></tr></thead>
               <tbody className="divide-y divide-slate-100">{invoices.map(invoice=>(
                 <tr key={invoice.id}>
                   <td className="px-5 py-3"><strong className="block text-slate-800">{invoice.invoice_number}</strong><span className="text-xs text-slate-500">{invoice.company_name} · {invoice.email}</span></td>
-                  <td>{invoice.quote_number}</td><td>{money(invoice.amount_ttc)}</td><td className="text-emerald-700">{money(invoice.paid_amount)}</td><td className="font-bold">{money(invoice.balance)}</td>
+                  <td>{invoice.quote_number}</td><td>{money(invoice.amount_ttc)}</td><td className="text-emerald-700">{money(invoice.paid_amount)}</td><td>{money(invoice.credited_amount)}</td><td className="font-bold">{money(invoice.balance)}</td>
                   <td className="text-xs text-slate-500">{invoice.due_date??'—'}</td><td><span className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-bold">{invoice.status}</span></td>
-                  <td><div className="flex gap-2">{invoice.status==='DRAFT'&&<button type="button" disabled={saving} onClick={()=>void issueInvoice(invoice)} className="rounded-md border border-[#0055B8]/20 px-2.5 py-1.5 text-xs font-bold text-[#0055B8]">Émettre</button>}{invoice.status!=='DRAFT'&&invoice.status!=='CANCELLED'&&invoice.balance>0&&<button type="button" onClick={()=>openPayment(invoice)} className="rounded-md bg-[#009A44] px-2.5 py-1.5 text-xs font-bold text-white">Encaisser</button>}</div></td>
+                  <td><div className="flex gap-2">{invoice.status==='DRAFT'&&<button type="button" disabled={saving} onClick={()=>void issueInvoice(invoice)} className="rounded-md border border-[#0055B8]/20 px-2.5 py-1.5 text-xs font-bold text-[#0055B8]">Émettre</button>}{invoice.status!=='DRAFT'&&invoice.status!=='CANCELLED'&&invoice.balance>0&&<button type="button" onClick={()=>openPayment(invoice)} className="rounded-md bg-[#009A44] px-2.5 py-1.5 text-xs font-bold text-white">Encaisser</button>}<button type="button" onClick={()=>void downloadInvoice(invoice)} className="rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-slate-600">PDF</button></div></td>
                 </tr>
               ))}</tbody>
             </table></div>
           )}
         </section>
 
-        {paymentInvoice&&<div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
-          <form onSubmit={submitPayment} className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl sm:p-6">
+        {paymentInvoice&&<div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/40 p-3 sm:items-center sm:p-4">
+          <form onSubmit={submitPayment} className="max-h-[calc(100dvh-1.5rem)] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:max-h-[calc(100dvh-2rem)] sm:p-6">
             <div className="flex items-start justify-between gap-3"><div><p className="text-xs font-bold uppercase text-[#009A44]">Encaissement</p><h2 className="mt-1 text-lg font-bold text-slate-900">{paymentInvoice.invoice_number}</h2><p className="mt-1 text-xs text-slate-500">Solde restant : {money(paymentInvoice.balance)}</p></div><button type="button" onClick={()=>setPaymentInvoice(null)} className="text-sm font-bold text-slate-400">Fermer</button></div>
             <div className="mt-5 space-y-3">
               <label className="block text-xs font-semibold text-slate-600">Montant reçu (XAF)<input required type="number" min="1" max={paymentInvoice.balance} step="0.01" value={amount} onChange={e=>setAmount(e.target.value)} className="form-control mt-2"/></label>

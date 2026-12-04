@@ -1,55 +1,37 @@
 import React, { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { AppShell } from '../components/ui/AppShell';
 import { useAuthStore } from '../store/authStore';
-import { VisitorRequestInboxContent } from './VisitorRequestInboxPage';
 import {
   adminUsersApi,
   clientsApi,
   formatsApi,
-  projectsApi,
   rateCardsApi,
-  visitorApi,
+  commercialSettingsApi,
+  type CommercialSettingsDto,
   type AdminRateCardDto,
   type AdminClientDto,
   type AdminUserDto,
   type FormatDto,
-  type ProjectDto,
-  type VisitorInboxItem,
 } from '../services/api';
-import { downloadCsv } from '../../utils/csv';
+import { downloadXlsx, printTableAsPdf } from '../../utils/exports';
 
-type AdminTab = 'overview' | 'rates' | 'clients' | 'users' | 'projects' | 'requests';
+type AdminTab = 'overview' | 'rates' | 'clients' | 'users';
 
 const TABS: Array<{ id: AdminTab; label: string }> = [
   { id: 'overview', label: 'Vue d’ensemble' },
-  { id: 'rates', label: 'Grilles tarifaires' },
+  { id: 'rates', label: 'Catalogues et tarifs' },
   { id: 'clients', label: 'Clients' },
-  { id: 'users', label: 'Comptes' },
-  { id: 'projects', label: 'Projets' },
-  { id: 'requests', label: 'Demandes visiteurs' },
+  { id: 'users', label: 'Paramétrage' },
 ];
-
-const PROJECT_STATUS_LABELS: Record<string, string> = {
-  DRAFT: 'Brouillon',
-  SUBMITTED: 'Soumis',
-  NEGOTIATION: 'Négociation',
-  CLOSED_WON: 'Gagné',
-  CLOSED_LOST: 'Perdu',
-};
-
-const PROJECT_TRANSITIONS: Record<string, string[]> = {
-  SUBMITTED: ['NEGOTIATION', 'CLOSED_WON', 'CLOSED_LOST'],
-  NEGOTIATION: ['CLOSED_WON', 'CLOSED_LOST'],
-};
 
 export function AdminPage() {
   const [tab, setTab] = useState<AdminTab>('overview');
+  const [searchParams] = useSearchParams();
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [users, setUsers] = useState<AdminUserDto[]>([]);
   const [clients, setClients] = useState<AdminClientDto[]>([]);
   const [rateCards, setRateCards] = useState<AdminRateCardDto[]>([]);
-  const [projects, setProjects] = useState<ProjectDto[]>([]);
-  const [requests, setRequests] = useState<VisitorInboxItem[]>([]);
   const [formats, setFormats] = useState<FormatDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -59,19 +41,15 @@ export function AdminPage() {
     if (!silent) setLoading(true);
     setError(null);
     try {
-      const [userResponse, clientResponse, cardResponse, projectResponse, requestResponse, formatResponse] = await Promise.all([
+      const [userResponse, clientResponse, cardResponse, formatResponse] = await Promise.all([
         adminUsersApi.list(),
         clientsApi.listAdmin(),
         rateCardsApi.listAdmin(),
-        projectsApi.list(),
-        visitorApi.inbox(),
         formatsApi.list(),
       ]);
       setUsers(userResponse.data);
       setClients(clientResponse.data);
       setRateCards(cardResponse.data);
-      setProjects(projectResponse.data);
-      setRequests(requestResponse.data);
       setFormats(formatResponse.data);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'Impossible de charger les données administratives.');
@@ -81,16 +59,20 @@ export function AdminPage() {
   }, []);
 
   useEffect(() => { void loadData(); }, [loadData]);
+  useEffect(() => {
+    const requestedTab = searchParams.get('tab');
+    if (requestedTab && TABS.some((item) => item.id === requestedTab)) {
+      setTab(requestedTab as AdminTab);
+      setAdvancedOpen(true);
+    }
+  }, [searchParams]);
 
   const activeRateCards = rateCards.filter((card) => card.status === 'ACTIVE');
   const activeRateCard = activeRateCards.find((card) => card.isDefault) ?? activeRateCards[0];
-  const pendingRequests = requests.filter((request) =>
-    !['ACCEPTE', 'REFUSE', 'EXPIRE', 'CLOS'].includes(request.status)
-  ).length;
   const activeUsers = users.filter((user) => user.isActive).length;
   const activeClients = clients.filter((client) => client.isActive).length;
   return (
-    <AppShell eyebrow="Espace sécurisé · Administrateur" title="Administration">
+    <AppShell eyebrow="Espace sécurisé · Administrateur" title="Dashboard">
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-5 lg:px-8">
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-slate-500">Pilotez les tarifs, les comptes et l’activité commerciale de GTV.</p>
@@ -99,24 +81,33 @@ export function AdminPage() {
           </button>
         </div>
 
-        <div role="tablist" aria-label="Sections d’administration" className="mb-6 flex gap-1 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1">
-          {TABS.map((item) => (
-            <button
-              key={item.id}
-              id={`admin-tab-${item.id}`}
-              type="button"
-              role="tab"
-              aria-selected={tab === item.id}
-              aria-controls={`admin-panel-${item.id}`}
-              onClick={() => { setTab(item.id); setNotice(null); }}
-              className={`shrink-0 rounded-lg px-3 py-2.5 text-xs font-bold transition sm:px-4 sm:text-sm ${
-                tab === item.id ? 'bg-[#0055B8] text-white shadow-sm' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-800'
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
+        <details
+          open={advancedOpen}
+          onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+          className="mb-6 rounded-xl border border-slate-200 bg-white"
+        >
+          <summary className="cursor-pointer list-none px-4 py-3 text-sm font-bold text-slate-700">
+            Gestion avancée <span className="ml-2 text-xs font-normal text-slate-400">Catalogues, clients et paramétrage</span>
+          </summary>
+          <div role="tablist" aria-label="Sections d’administration" className="flex gap-1 overflow-x-auto border-t border-slate-100 p-2">
+            {TABS.filter((item) => item.id !== 'overview').map((item) => (
+              <button
+                key={item.id}
+                id={`admin-tab-${item.id}`}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                aria-controls={`admin-panel-${item.id}`}
+                onClick={() => { setTab(item.id); setAdvancedOpen(true); setNotice(null); }}
+                className={`shrink-0 rounded-lg px-3 py-2.5 text-xs font-bold transition sm:px-4 sm:text-sm ${
+                  tab === item.id ? 'bg-[#0055B8] text-white shadow-sm' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-800'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </details>
 
         {error && <div role="alert" className="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
         {notice && <div role="status" className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</div>}
@@ -129,12 +120,9 @@ export function AdminPage() {
                 activeUsers={activeUsers}
                 usersCount={users.length}
                 clientsCount={activeClients}
-                projects={projects}
                 rateCard={activeRateCard}
                 activeRateCardsCount={activeRateCards.length}
-                requestsCount={pendingRequests}
-                loadedRequests={requests.length}
-                onSelect={setTab}
+                onSelect={(next) => { setTab(next); setAdvancedOpen(next !== 'overview'); }}
               />
             )}
             {tab === 'rates' && (
@@ -146,11 +134,14 @@ export function AdminPage() {
               />
             )}
             {tab === 'users' && (
-              <UsersPanel
-                users={users}
-                onChanged={(nextUsers, message) => { setUsers(nextUsers); setNotice(message); }}
-                onError={setError}
-              />
+              <div className="space-y-5">
+                <CommercialSettingsPanel onError={setError} onNotice={setNotice} />
+                <UsersPanel
+                  users={users}
+                  onChanged={(nextUsers, message) => { setUsers(nextUsers); setNotice(message); }}
+                  onError={setError}
+                />
+              </div>
             )}
             {tab === 'clients' && (
               <ClientsPanel
@@ -159,17 +150,6 @@ export function AdminPage() {
                 onError={setError}
               />
             )}
-            {tab === 'projects' && (
-              <ProjectsPanel
-                projects={projects}
-                onChanged={(id, status) => {
-                  setProjects((current) => current.map((project) => project.id === id ? { ...project, status } : project));
-                  setNotice('Le statut du projet a été mis à jour.');
-                }}
-                onError={setError}
-              />
-            )}
-            {tab === 'requests' && <VisitorRequestInboxContent />}
           </div>
         )}
       </main>
@@ -181,40 +161,27 @@ function OverviewPanel({
   activeUsers,
   usersCount,
   clientsCount,
-  projects,
   rateCard,
   activeRateCardsCount,
-  requestsCount,
-  loadedRequests,
   onSelect,
 }: {
   activeUsers: number;
   usersCount: number;
   clientsCount: number;
-  projects: ProjectDto[];
   rateCard?: AdminRateCardDto;
   activeRateCardsCount: number;
-  requestsCount: number;
-  loadedRequests: number;
   onSelect: (tab: AdminTab) => void;
 }) {
-  const projectCounts = useMemo(() => ({
-    open: projects.filter((project) => !project.status.startsWith('CLOSED_')).length,
-    submitted: projects.filter((project) => project.status === 'SUBMITTED').length,
-  }), [projects]);
-
   const metrics = [
     { label: 'Comptes actifs', value: `${activeUsers} / ${usersCount}`, tab: 'users' as AdminTab, hint: 'Utilisateurs autorisés à se connecter' },
-    { label: 'Clients actifs', value: clientsCount, tab: 'clients' as AdminTab, hint: 'Annonceurs disponibles pour les nouveaux projets' },
-    { label: 'Projets ouverts', value: projectCounts.open, tab: 'projects' as AdminTab, hint: `${projectCounts.submitted} soumis à traiter` },
-    { label: 'Demandes à suivre', value: requestsCount, tab: 'requests' as AdminTab, hint: `${loadedRequests} demandes récentes chargées` },
+    { label: 'Clients actifs', value: clientsCount, tab: 'clients' as AdminTab, hint: 'Annonceurs disponibles pour les nouveaux devis' },
     { label: 'Grilles publiées', value: activeRateCardsCount, tab: 'rates' as AdminTab, hint: 'Visibles dans le catalogue public' },
-    { label: 'Grille par défaut', value: rateCard ? 'Active' : 'Aucune', tab: 'rates' as AdminTab, hint: rateCard?.name ?? 'Choisissez une grille pour les projets internes' },
+    { label: 'Grille par défaut', value: rateCard ? 'Active' : 'Aucune', tab: 'rates' as AdminTab, hint: rateCard?.name ?? 'Choisissez la grille tarifaire par défaut' },
   ];
 
   return (
     <section aria-label="Vue d’ensemble" className="space-y-6">
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {metrics.map((metric) => (
           <button key={metric.label} type="button" onClick={() => onSelect(metric.tab)} className="surface-card min-w-0 p-5 text-left transition hover:-translate-y-0.5 hover:border-[#0055B8]/30 hover:shadow-md">
             <p className="text-xs font-bold uppercase tracking-wide text-slate-400">{metric.label}</p>
@@ -230,9 +197,7 @@ function OverviewPanel({
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
             <QuickAction title="Gérer les tarifs" description="Préparer, compléter et activer une grille." onClick={() => onSelect('rates')} />
             <QuickAction title="Gérer les clients" description="Créer, modifier et désactiver des annonceurs." onClick={() => onSelect('clients')} />
-            <QuickAction title="Gérer les comptes" description="Créer ou désactiver un accès commercial." onClick={() => onSelect('users')} />
-            <QuickAction title="Suivre les projets" description="Consulter le portefeuille et son avancement." onClick={() => onSelect('projects')} />
-            <QuickAction title="Traiter les demandes" description="Mettre à jour le suivi des prospects." onClick={() => onSelect('requests')} />
+            <QuickAction title="Paramétrage" description="Configurer les documents, les taxes et les utilisateurs." onClick={() => onSelect('users')} />
           </div>
         </section>
         <section className="surface-card p-5 sm:p-6">
@@ -623,6 +588,9 @@ function ClientsPanel({
 }) {
   const [name, setName] = useState('');
   const [sector, setSector] = useState('');
+  const [contactName, setContactName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [activeFilter, setActiveFilter] = useState<'all' | 'active' | 'inactive'>('all');
@@ -630,7 +598,7 @@ function ClientsPanel({
   const [updatingId, setUpdatingId] = useState<string | null>(null);
 
   const visibleClients = clients.filter((client) => {
-    const matchesSearch = `${client.name} ${client.sector ?? ''}`.toLocaleLowerCase('fr').includes(search.trim().toLocaleLowerCase('fr'));
+    const matchesSearch = `${client.name} ${client.sector ?? ''} ${client.contactName ?? ''} ${client.email ?? ''}`.toLocaleLowerCase('fr').includes(search.trim().toLocaleLowerCase('fr'));
     const matchesActive = activeFilter === 'all' || client.isActive === (activeFilter === 'active');
     return matchesSearch && matchesActive;
   });
@@ -642,16 +610,25 @@ function ClientsPanel({
     onError(null);
     setSaving(true);
     try {
-      const payload = { name: cleanName, sector: sector.trim() || null };
+      const payload = {
+        name: cleanName,
+        sector: sector.trim() || null,
+        contactName: contactName.trim(),
+        email: email.trim().toLowerCase(),
+        phone: phone.trim() || null,
+      };
       if (editingId) {
         const { data } = await clientsApi.update(editingId, payload);
-        onChanged(clients.map((client) => client.id === editingId ? data : client), 'Le client a été modifié.');
+        onChanged(clients.map((client) => client.id === editingId ? data : client), 'Le client a été modifié. Son contact peut accéder à /espace-client avec son adresse e-mail.');
       } else {
         const { data } = await clientsApi.create(payload);
-        onChanged([data, ...clients], 'Le client a été créé.');
+        onChanged([data, ...clients], `Client créé. ${data.email} peut se connecter sur /espace-client et demander un code par e-mail.`);
       }
       setName('');
       setSector('');
+      setContactName('');
+      setEmail('');
+      setPhone('');
       setEditingId(null);
     } catch (error) {
       onError(error instanceof Error ? error.message : 'Impossible d’enregistrer le client.');
@@ -678,6 +655,9 @@ function ClientsPanel({
     setEditingId(null);
     setName('');
     setSector('');
+    setContactName('');
+    setEmail('');
+    setPhone('');
   };
 
   return (
@@ -693,8 +673,21 @@ function ClientsPanel({
         <label className="block text-xs font-bold text-slate-600">Secteur d’activité
           <input maxLength={50} value={sector} onChange={(event) => setSector(event.target.value)} className="form-control mt-1.5" />
         </label>
+        <div className="border-t border-slate-100 pt-4">
+          <p className="text-sm font-bold text-slate-800">Accès à l’espace client</p>
+          <p className="mt-1 text-xs leading-5 text-slate-500">Le contact utilisera cette adresse sur /espace-client pour recevoir son code de connexion.</p>
+        </div>
+        <label className="block text-xs font-bold text-slate-600">Nom du contact principal
+          <input required maxLength={150} value={contactName} onChange={(event) => setContactName(event.target.value)} className="form-control mt-1.5" />
+        </label>
+        <label className="block text-xs font-bold text-slate-600">Adresse e-mail de connexion
+          <input required type="email" maxLength={150} value={email} onChange={(event) => setEmail(event.target.value)} className="form-control mt-1.5" />
+        </label>
+        <label className="block text-xs font-bold text-slate-600">Téléphone (facultatif)
+          <input type="tel" maxLength={30} value={phone} onChange={(event) => setPhone(event.target.value)} className="form-control mt-1.5" />
+        </label>
         <div className="flex gap-2">
-          <button type="submit" disabled={saving} className="h-11 flex-1 rounded-lg bg-[#0055B8] px-4 text-sm font-bold text-white hover:bg-[#00338D] disabled:opacity-50">
+          <button type="submit" disabled={saving || !name.trim() || !contactName.trim() || !email.trim()} className="h-11 flex-1 rounded-lg bg-[#0055B8] px-4 text-sm font-bold text-white hover:bg-[#00338D] disabled:opacity-50">
             {saving ? 'Enregistrement…' : editingId ? 'Enregistrer' : 'Créer le client'}
           </button>
           {editingId && <button type="button" disabled={saving} onClick={cancelEdit} className="h-11 rounded-lg border border-slate-200 px-4 text-sm font-bold text-slate-600 hover:bg-slate-50">Annuler</button>}
@@ -707,12 +700,10 @@ function ClientsPanel({
             <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Portefeuille clients</p>
             <h2 className="mt-1 text-lg font-bold text-slate-900">{visibleClients.length} / {clients.length} client(s)</h2>
           </div>
-          <button type="button" disabled={!visibleClients.length} onClick={() => downloadCsv('clients-gtv.csv',
-            ['Nom', 'Secteur', 'Statut', 'Date de création'],
-            visibleClients.map((client) => [client.name, client.sector, client.isActive ? 'Actif' : 'Désactivé', client.createdAt.slice(0, 10)]))}
-            className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-[#0055B8] hover:bg-[#eef3fb] disabled:opacity-40">
-            Exporter CSV
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={!visibleClients.length} onClick={() => downloadXlsx('clients-gtv.xlsx','Clients',['Nom','Secteur','Contact principal','E-mail','Téléphone','Statut','Date de création'],visibleClients.map((client) => [client.name,client.sector,client.contactName,client.email,client.phone,client.isActive?'Actif':'Désactivé',client.createdAt.slice(0,10)]))} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-[#0055B8] hover:bg-[#eef3fb] disabled:opacity-40">Exporter Excel</button>
+            <button type="button" disabled={!visibleClients.length} onClick={() => printTableAsPdf('Portefeuille clients',['Nom','Secteur','Contact principal','E-mail','Téléphone','Statut','Date de création'],visibleClients.map((client) => [client.name,client.sector,client.contactName,client.email,client.phone,client.isActive?'Actif':'Désactivé',client.createdAt.slice(0,10)]))} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-[#0055B8] hover:bg-[#eef3fb] disabled:opacity-40">Exporter PDF</button>
+          </div>
         </div>
         <div className="mt-4 grid gap-2 sm:grid-cols-[1fr_auto]">
           <label className="sr-only" htmlFor="admin-client-search">Rechercher un client</label>
@@ -730,10 +721,14 @@ function ClientsPanel({
                 <div className="min-w-0">
                   <p className="break-words text-sm font-bold text-slate-800">{client.name}</p>
                   <p className="text-xs text-slate-500">{client.sector || 'Secteur non renseigné'} · créé le {formatDate(client.createdAt.slice(0, 10))}</p>
+                  <p className="mt-1 break-words text-xs text-slate-600">
+                    {client.contactName || 'Contact non renseigné'} · {client.email || 'E-mail non renseigné'}
+                    {client.phone ? ` · ${client.phone}` : ''}
+                  </p>
                 </div>
                 <div className="flex items-center gap-2">
                   <StatusBadge status={client.isActive ? 'ACTIVE' : 'INACTIVE'} />
-                  <button type="button" onClick={() => { setEditingId(client.id); setName(client.name); setSector(client.sector ?? ''); }} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-[#0055B8] hover:bg-[#eef3fb]">Modifier</button>
+                  <button type="button" onClick={() => { setEditingId(client.id); setName(client.name); setSector(client.sector ?? ''); setContactName(client.contactName ?? ''); setEmail(client.email ?? ''); setPhone(client.phone ?? ''); }} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-[#0055B8] hover:bg-[#eef3fb]">Modifier</button>
                   <button type="button" disabled={updatingId === client.id} onClick={() => void toggleActive(client)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50">
                     {updatingId === client.id ? '…' : client.isActive ? 'Désactiver' : 'Réactiver'}
                   </button>
@@ -747,6 +742,71 @@ function ClientsPanel({
         </p>
       </section>
     </section>
+  );
+}
+
+function CommercialSettingsPanel({
+  onError,
+  onNotice,
+}: {
+  onError: (message: string | null) => void;
+  onNotice: (message: string | null) => void;
+}) {
+  const [settings, setSettings] = useState<CommercialSettingsDto>({
+    tvaRate: 0, cssRate: 1, businessName: 'Gabon Télévisions', taxId: '', address: '',
+  });
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    commercialSettingsApi.get()
+      .then(({ data }) => { setSettings(data); onError(null); })
+      .catch((error: unknown) => onError(error instanceof Error ? error.message : 'Impossible de charger le paramétrage documentaire.'))
+      .finally(() => setLoading(false));
+  }, [onError]);
+
+  const save = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setSaving(true); onError(null); onNotice(null);
+    try {
+      const { data } = await commercialSettingsApi.update(settings);
+      setSettings(data);
+      onNotice('Les informations documentaires et les taux de TVA et CSS ont été enregistrés. Les nouveaux devis utiliseront ces taux.');
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'Impossible d’enregistrer le paramétrage.');
+    } finally { setSaving(false); }
+  };
+
+  return (
+    <form onSubmit={(event) => void save(event)} className="surface-card space-y-4 p-5 sm:p-6">
+      <div>
+        <p className="text-xs font-bold uppercase tracking-wide text-[#0055B8]">Paramétrage · Documents et taxe</p>
+        <h2 className="mt-1 text-lg font-bold text-slate-900">Identité des documents commerciaux</h2>
+        <p className="mt-1 text-xs text-slate-500">Les taux de TVA et de CSS sont figés sur chaque nouveau devis; les documents déjà émis conservent leurs taux d’origine.</p>
+      </div>
+      {loading ? <p className="text-sm text-slate-500">Chargement des paramètres…</p> : (
+        <>
+          <div className="grid gap-3 md:grid-cols-2">
+            <label className="text-xs font-semibold text-slate-600">Nom de l’émetteur
+              <input required maxLength={150} value={settings.businessName} onChange={(event) => setSettings({ ...settings, businessName: event.target.value })} className="form-control mt-2" />
+            </label>
+            <label className="text-xs font-semibold text-slate-600">Identifiant fiscal
+              <input maxLength={80} value={settings.taxId} onChange={(event) => setSettings({ ...settings, taxId: event.target.value })} className="form-control mt-2" />
+            </label>
+          </div>
+          <label className="block text-xs font-semibold text-slate-600">Adresse de l’émetteur
+            <textarea maxLength={300} rows={2} value={settings.address} onChange={(event) => setSettings({ ...settings, address: event.target.value })} className="form-control mt-2" />
+          </label>
+          <label className="block max-w-xs text-xs font-semibold text-slate-600">Taux de TVA (%)
+            <input required type="number" min="0" max="100" step="0.01" value={settings.tvaRate} onChange={(event) => setSettings({ ...settings, tvaRate: Number(event.target.value) })} className="form-control mt-2" />
+          </label>
+          <label className="block max-w-xs text-xs font-semibold text-slate-600">Taux de CSS (%)
+            <input required type="number" min="0" max="100" step="0.01" value={settings.cssRate} onChange={(event) => setSettings({ ...settings, cssRate: Number(event.target.value) })} className="form-control mt-2" />
+          </label>
+          <button type="submit" disabled={saving || loading} className="rounded-lg bg-[#0055B8] px-5 py-3 text-sm font-bold text-white disabled:opacity-50">{saving ? 'Enregistrement…' : 'Enregistrer les paramètres'}</button>
+        </>
+      )}
+    </form>
   );
 }
 
@@ -891,12 +951,10 @@ function UsersPanel({
             <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Accès enregistrés</p>
             <h2 className="mt-1 text-lg font-bold text-slate-900">{visibleUsers.length} / {users.length} compte(s)</h2>
           </div>
-          <button type="button" disabled={!visibleUsers.length} onClick={() => downloadCsv('comptes-gtv.csv',
-            ['Nom', 'E-mail', 'Rôle', 'Statut', 'Date de création'],
-            visibleUsers.map((user) => [user.name, user.email, roleLabel(user.role), user.isActive ? 'Actif' : 'Désactivé', user.createdAt.slice(0, 10)]))}
-            className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-[#0055B8] hover:bg-[#eef3fb] disabled:opacity-40">
-            Exporter CSV
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={!visibleUsers.length} onClick={() => downloadXlsx('comptes-gtv.xlsx','Utilisateurs',['Nom','E-mail','Rôle','Statut','Date de création'],visibleUsers.map((user) => [user.name,user.email,roleLabel(user.role),user.isActive?'Actif':'Désactivé',user.createdAt.slice(0,10)]))} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-[#0055B8] hover:bg-[#eef3fb] disabled:opacity-40">Exporter Excel</button>
+            <button type="button" disabled={!visibleUsers.length} onClick={() => printTableAsPdf('Utilisateurs',['Nom','E-mail','Rôle','Statut','Date de création'],visibleUsers.map((user) => [user.name,user.email,roleLabel(user.role),user.isActive?'Actif':'Désactivé',user.createdAt.slice(0,10)]))} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-[#0055B8] hover:bg-[#eef3fb] disabled:opacity-40">Exporter PDF</button>
+          </div>
         </div>
         <div className="mt-4 grid gap-2 sm:grid-cols-3">
           <label className="sr-only" htmlFor="admin-user-search">Rechercher un compte</label>
@@ -975,98 +1033,6 @@ function UsersPanel({
           La désactivation bloque les nouvelles requêtes. Le dernier administrateur actif ne peut être ni désactivé ni rétrogradé.
         </p>
       </section>
-    </section>
-  );
-}
-
-function ProjectsPanel({
-  projects,
-  onChanged,
-  onError,
-}: {
-  projects: ProjectDto[];
-  onChanged: (id: string, status: string) => void;
-  onError: (message: string | null) => void;
-}) {
-  const [updatingId, setUpdatingId] = useState<string | null>(null);
-  const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const visibleProjects = projects.filter((project) => {
-    const matchesSearch = `${project.reference} ${project.title}`.toLocaleLowerCase('fr').includes(search.trim().toLocaleLowerCase('fr'));
-    return matchesSearch && (statusFilter === 'all' || project.status === statusFilter);
-  });
-
-  const updateStatus = async (project: ProjectDto, status: string) => {
-    onError(null);
-    setUpdatingId(project.id);
-    try {
-      await projectsApi.updateStatus(project.id, status);
-      onChanged(project.id, status);
-    } catch (error) {
-      onError(error instanceof Error ? error.message : 'Impossible de changer le statut du projet.');
-    } finally {
-      setUpdatingId(null);
-    }
-  };
-
-  return (
-    <section className="space-y-3">
-      <div className="surface-card flex flex-wrap items-end justify-between gap-3 p-4">
-        <div>
-          <p className="text-sm text-slate-500">{visibleProjects.length} / {projects.length} projet(s) dans le portefeuille. Les statuts suivent les transitions métier autorisées.</p>
-        </div>
-        <button type="button" disabled={!visibleProjects.length} onClick={() => downloadCsv('projets-gtv.csv',
-          ['Référence', 'Titre', 'Statut', 'Budget cible XAF', 'Début campagne', 'Fin campagne'],
-          visibleProjects.map((project) => [
-            project.reference,
-            project.title,
-            PROJECT_STATUS_LABELS[project.status] ?? project.status,
-            project.budgetTarget,
-            project.campaignStart,
-            project.campaignEnd,
-          ]))}
-          className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-[#0055B8] hover:bg-[#eef3fb] disabled:opacity-40">
-          Exporter CSV
-        </button>
-        <label className="sr-only" htmlFor="admin-project-search">Rechercher un projet</label>
-        <input id="admin-project-search" type="search" value={search} onChange={(event) => setSearch(event.target.value)} className="form-control min-w-[220px] flex-1" placeholder="Rechercher une référence ou un titre…" />
-        <select aria-label="Filtrer les projets par statut" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)} className="form-control sm:w-auto">
-          <option value="all">Tous les statuts</option>
-          {Object.entries(PROJECT_STATUS_LABELS).map(([status, label]) => <option key={status} value={status}>{label}</option>)}
-        </select>
-      </div>
-      {visibleProjects.length === 0 ? (
-        <div className="surface-card p-10 text-center text-sm text-slate-500">{projects.length ? 'Aucun projet ne correspond à ces filtres.' : 'Aucun projet à afficher.'}</div>
-      ) : visibleProjects.map((project) => {
-        const transitions = PROJECT_TRANSITIONS[project.status] ?? [];
-        return (
-          <article key={project.id} className="surface-card flex flex-col justify-between gap-4 p-4 sm:flex-row sm:items-center sm:p-5">
-            <div className="min-w-0">
-              <p className="font-mono text-xs font-bold text-[#0055B8]">{project.reference}</p>
-              <h2 className="mt-1 break-words font-bold text-slate-900">{project.title}</h2>
-              <p className="mt-1 text-xs text-slate-500">
-                Budget cible : {project.budgetTarget !== null ? money(project.budgetTarget, 'XAF') : '—'} · Campagne : {project.campaignStart ?? '—'} → {project.campaignEnd ?? '—'}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">{PROJECT_STATUS_LABELS[project.status] ?? project.status}</span>
-              {transitions.length > 0 && (
-                <select
-                  aria-label={`Modifier le statut du projet ${project.reference}`}
-                  value=""
-                  disabled={updatingId === project.id}
-                  onChange={(event) => { if (event.target.value) void updateStatus(project, event.target.value); }}
-                  className="form-control !min-h-[38px] !w-auto !py-1.5 text-xs font-semibold"
-                >
-                  <option value="" disabled>{updatingId === project.id ? 'Mise à jour…' : 'Changer le statut'}</option>
-                  {transitions.map((status) => <option key={status} value={status}>{PROJECT_STATUS_LABELS[status]}</option>)}
-                </select>
-              )}
-              <Link to={`/projects/${project.id}`} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-[#0055B8] hover:bg-[#eef3fb]">Ouvrir</Link>
-            </div>
-          </article>
-        );
-      })}
     </section>
   );
 }

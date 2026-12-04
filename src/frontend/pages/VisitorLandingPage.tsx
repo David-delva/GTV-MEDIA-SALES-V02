@@ -173,8 +173,8 @@ export function VisitorLandingPage() {
         <section id="nos-formats" className="mx-auto max-w-6xl px-5 py-14 lg:px-8 lg:py-16">
           <div className="mb-8 flex flex-col justify-between gap-5 md:flex-row md:items-end">
             <div className="max-w-2xl">
-              <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#009A44]">Boutique publicitaire GTV</p>
-              <h2 className="mt-2 text-3xl font-bold tracking-tight text-slate-900">Trouvez le bon format pour votre marque.</h2>
+              <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#009A44]">Boutique publicitaire</p>
+              <h2 className="mt-2 text-3xl font-bold tracking-tight text-slate-900">Choisissez vos espaces média</h2>
               <p className="mt-3 text-sm leading-6 text-slate-500">
                 Comparez les offres du catalogue et ajoutez vos préférées à une demande de devis, sans paiement en ligne.
               </p>

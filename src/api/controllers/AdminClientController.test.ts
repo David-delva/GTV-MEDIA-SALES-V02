@@ -21,6 +21,9 @@ describe('AdminClientController', () => {
       id: '10000000-0000-4000-8000-000000000001',
       name: 'Gabon Telecom',
       sector: 'Télécommunications',
+      contactName: 'Aïcha Nguema',
+      email: 'aicha@gabon-telecom.ga',
+      phone: '+241 06000000',
       isActive: true,
       createdAt: '2026-01-01T00:00:00.000Z',
     };
@@ -29,12 +32,26 @@ describe('AdminClientController', () => {
     });
 
     await controller.create(
-      { body: { name: ' Gabon Telecom ', sector: ' Télécommunications ' } } as Request,
+      {
+        body: {
+          name: ' Gabon Telecom ',
+          sector: ' Télécommunications ',
+          contactName: ' Aïcha Nguema ',
+          email: ' AICHA@GABON-TELECOM.GA ',
+          phone: ' +241 06000000 ',
+        },
+      } as Request,
       response as unknown as Response,
       next as NextFunction
     );
 
-    expect(repository.create).toHaveBeenCalledWith({ name: 'Gabon Telecom', sector: 'Télécommunications' });
+    expect(repository.create).toHaveBeenCalledWith({
+      name: 'Gabon Telecom',
+      sector: 'Télécommunications',
+      contactName: 'Aïcha Nguema',
+      email: 'aicha@gabon-telecom.ga',
+      phone: '+241 06000000',
+    });
     expect(response.status).toHaveBeenCalledWith(201);
     expect(response.json).toHaveBeenCalledWith({ success: true, data: client });
     expect(next).not.toHaveBeenCalled();
@@ -50,6 +67,28 @@ describe('AdminClientController', () => {
     );
 
     expect(repository.setActive).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 400 }));
+    expect(response.json).not.toHaveBeenCalled();
+  });
+
+  test('requires a valid portal contact email before creating a client', async () => {
+    const { controller, repository, response, next } = createHarness();
+
+    await controller.create(
+      {
+        body: {
+          name: 'Gabon Telecom',
+          sector: null,
+          contactName: 'Aïcha Nguema',
+          email: 'not-an-email',
+          phone: null,
+        },
+      } as Request,
+      response as unknown as Response,
+      next as NextFunction
+    );
+
+    expect(repository.create).not.toHaveBeenCalled();
     expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 400 }));
     expect(response.json).not.toHaveBeenCalled();
   });

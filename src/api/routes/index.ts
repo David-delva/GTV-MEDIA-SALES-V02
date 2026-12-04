@@ -33,6 +33,7 @@ import { BillingController } from '../controllers/BillingController';
 import { ClientPortalController } from '../controllers/ClientPortalController';
 import { NotificationController } from '../controllers/NotificationController';
 import { authenticateClientPortal } from '../middleware/authenticateClientPortal';
+import { BusinessModulesController } from '../controllers/BusinessModulesController';
 
 export function buildRouter(db: Pool): Router {
   const router = Router();
@@ -59,6 +60,7 @@ export function buildRouter(db: Pool): Router {
   const billingCtrl = new BillingController(db);
   const clientPortalCtrl = new ClientPortalController(db);
   const notificationCtrl = new NotificationController(db);
+  const businessModulesCtrl = new BusinessModulesController(db);
   const clientPortalAuth = authenticateClientPortal(db);
 
   // ── Auth (public) ────────────────────────────────────────────────────────────
@@ -71,10 +73,12 @@ export function buildRouter(db: Pool): Router {
   router.patch('/admin/users/:id/role', authenticate(db), authorize('ADMIN'), adminUserCtrl.setRole);
   router.patch('/admin/users/:id/password', authenticate(db), authorize('ADMIN'), adminUserCtrl.resetPassword);
   router.get('/admin/clients', authenticate(db), authorize('ADMIN'), adminClientCtrl.list);
-  router.post('/admin/clients', authenticate(db), authorize('ADMIN'), adminClientCtrl.create);
+  router.post('/admin/clients', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), adminClientCtrl.create);
   router.patch('/admin/clients/:id', authenticate(db), authorize('ADMIN'), adminClientCtrl.update);
   router.patch('/admin/clients/:id/active', authenticate(db), authorize('ADMIN'), adminClientCtrl.setActive);
   router.get('/admin/rate-cards', authenticate(db), authorize('ADMIN'), rateCardCtrl.listAll);
+  router.get('/admin/commercial-settings', authenticate(db), authorize('ADMIN'), businessModulesCtrl.getSettings);
+  router.put('/admin/commercial-settings', authenticate(db), authorize('ADMIN'), businessModulesCtrl.updateSettings);
   router.post('/admin/rate-cards/:id/lines', authenticate(db), authorize('ADMIN'), rateCardCtrl.addLine);
   router.patch('/admin/rate-cards/:id/lines/:lineId', authenticate(db), authorize('ADMIN'), rateCardCtrl.updateLine);
   router.delete('/admin/rate-cards/:id/lines/:lineId', authenticate(db), authorize('ADMIN'), rateCardCtrl.deleteLine);
@@ -89,22 +93,24 @@ export function buildRouter(db: Pool): Router {
   router.patch('/inventory/reservations/:id', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), inventoryCtrl.updateReservation);
 
   // ── Pipeline commercial et devis PDF ─────────────────────────────────────────
-  router.get('/commercial/pipeline', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), quoteWorkflowCtrl.listPipeline);
+  router.get('/commercial/pipeline', authenticate(db), authorize('ADMIN', 'COMMERCIAL', 'VIEWER'), quoteWorkflowCtrl.listPipeline);
+  router.get('/commercial/conversations', authenticate(db), authorize('COMMERCIAL'), quoteWorkflowCtrl.listConversations);
   router.get('/commercial/pipeline/users', authenticate(db), authorize('ADMIN'), quoteWorkflowCtrl.listUsers);
   router.get('/commercial/pipeline/targets', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), quoteWorkflowCtrl.listTargets);
   router.put('/commercial/pipeline/targets/:userId', authenticate(db), authorize('ADMIN'), quoteWorkflowCtrl.setTarget);
   router.patch('/commercial/pipeline/:reference/status', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), quoteWorkflowCtrl.updateStatus);
   router.patch('/commercial/pipeline/:reference/assignment', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), quoteWorkflowCtrl.assign);
   router.get('/commercial/pipeline/:reference/activities', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), quoteWorkflowCtrl.listActivities);
-  router.get('/commercial/pipeline/:reference/messages', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), quoteWorkflowCtrl.listMessages);
-  router.post('/commercial/pipeline/:reference/messages', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), quoteWorkflowCtrl.addMessage);
+  router.get('/commercial/pipeline/:reference/messages', authenticate(db), authorize('COMMERCIAL'), quoteWorkflowCtrl.listMessages);
+  router.post('/commercial/pipeline/:reference/messages', authenticate(db), authorize('COMMERCIAL'), quoteWorkflowCtrl.addMessage);
   router.post('/commercial/pipeline/:reference/activities', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), quoteWorkflowCtrl.addActivity);
   router.get('/commercial/follow-ups', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), quoteWorkflowCtrl.listFollowUps);
   router.post('/commercial/pipeline/:reference/follow-ups', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), quoteWorkflowCtrl.createFollowUp);
   router.patch('/commercial/follow-ups/:id/complete', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), quoteWorkflowCtrl.completeFollowUp);
   router.get('/commercial/pipeline/:reference/quotes', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), quoteWorkflowCtrl.listQuoteVersions);
   router.post('/commercial/pipeline/:reference/quotes', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), quoteWorkflowCtrl.createQuote);
-  router.get('/commercial/quotes/:id/pdf', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), quoteWorkflowCtrl.downloadPdf);
+  router.get('/commercial/quotes', authenticate(db), authorize('ADMIN', 'COMMERCIAL', 'VIEWER'), quoteWorkflowCtrl.listQuotes);
+  router.get('/commercial/quotes/:id/pdf', authenticate(db), authorize('ADMIN', 'COMMERCIAL', 'VIEWER'), quoteWorkflowCtrl.downloadPdf);
   router.post('/commercial/quotes/:id/approve', authenticate(db), authorize('ADMIN'), quoteWorkflowCtrl.approveQuote);
   router.post('/commercial/quotes/:id/send', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), quoteWorkflowCtrl.sendQuote);
   router.post('/public/quotes/:token/decision', quoteWorkflowCtrl.publicDecision);
@@ -112,6 +118,13 @@ export function buildRouter(db: Pool): Router {
 
   // ── Pilotage direction ───────────────────────────────────────────────────────
   router.get('/executive-dashboard/overview', authenticate(db), authorize('ADMIN', 'VIEWER'), executiveDashboardCtrl.overview);
+  router.get('/sales-orders', authenticate(db), authorize('ADMIN', 'COMMERCIAL', 'VIEWER'), businessModulesCtrl.listOrders);
+  router.get('/sales-orders/eligible-quotes', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), businessModulesCtrl.eligibleOrderQuotes);
+  router.post('/sales-orders', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), businessModulesCtrl.createOrder);
+  router.get('/sales-orders/:id/pdf', authenticate(db), authorize('ADMIN', 'COMMERCIAL', 'VIEWER'), businessModulesCtrl.downloadOrderPdf);
+  router.get('/sales-credit-notes', authenticate(db), authorize('ADMIN', 'COMMERCIAL', 'VIEWER'), businessModulesCtrl.listCreditNotes);
+  router.post('/sales-credit-notes', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), businessModulesCtrl.createCreditNote);
+  router.patch('/sales-credit-notes/:id/issue', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), businessModulesCtrl.issueCreditNote);
 
   // ── Espace visiteur (public, sans compte obligatoire) ────────────────────────
   router.get('/public/catalog', visitorCtrl.catalog);
@@ -136,7 +149,7 @@ export function buildRouter(db: Pool): Router {
   );
 
   // ── Formats (lecture seule, tous rôles) ──────────────────────────────────────
-  router.get('/formats', authenticate(db), async (_req, res, next) => {
+  router.get('/formats', authenticate(db), authorize('ADMIN', 'COMMERCIAL', 'VIEWER'), async (_req, res, next) => {
     try {
       const { rows } = await db.query(
         `SELECT id, code, label, category, duration_sec FROM format WHERE is_active = true ORDER BY category, label`
@@ -149,7 +162,7 @@ export function buildRouter(db: Pool): Router {
   });
 
   // ── Rate Cards ───────────────────────────────────────────────────────────────
-  router.get('/rate-cards/active',         authenticate(db), rateCardCtrl.getActive);
+  router.get('/rate-cards/active',         authenticate(db), authorize('ADMIN', 'COMMERCIAL', 'VIEWER'), rateCardCtrl.getActive);
   router.post('/rate-cards',               authenticate(db), authorize('ADMIN'), rateCardCtrl.create);
   router.patch('/rate-cards/:id/activate', authenticate(db), authorize('ADMIN'), rateCardCtrl.activate);
   router.patch('/rate-cards/:id/default', authenticate(db), authorize('ADMIN'), rateCardCtrl.setDefault);
@@ -157,7 +170,7 @@ export function buildRouter(db: Pool): Router {
   router.patch('/rate-cards/:id/archive', authenticate(db), authorize('ADMIN'), rateCardCtrl.archive);
 
   // ── Audience ─────────────────────────────────────────────────────────────────
-  router.get('/audience/segments/all', authenticate(db), audienceCtrl.allSegments);
+  router.get('/audience/segments/all', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), audienceCtrl.allSegments);
 
   // ── Scoring ──────────────────────────────────────────────────────────────────
   router.post('/scoring',       authenticate(db), authorize('COMMERCIAL', 'ADMIN'), scoringCtrl.score);
@@ -167,10 +180,14 @@ export function buildRouter(db: Pool): Router {
   router.get('/projects/follow-ups', authenticate(db), authorize('COMMERCIAL', 'ADMIN'), projectCtrl.listFollowUps);
 
   // ── Clients ──────────────────────────────────────────────────────────────────
-  router.get('/clients', authenticate(db), async (_req, res, next) => {
+  router.get('/clients', authenticate(db), authorize('ADMIN', 'COMMERCIAL', 'VIEWER'), async (_req, res, next) => {
     try {
       const { rows } = await db.query(
-        `SELECT id, name, sector FROM client WHERE is_active = TRUE ORDER BY name`
+        `SELECT cl.id,cl.name,cl.sector,ct.full_name AS contact_name,ct.email,ct.phone
+         FROM client cl
+         LEFT JOIN contact ct ON ct.id=cl.portal_contact_id
+         WHERE cl.is_active=TRUE
+         ORDER BY cl.name`
       );
       res.json({
         success: true,
@@ -178,6 +195,9 @@ export function buildRouter(db: Pool): Router {
           id: row.id as string,
           name: row.name as string,
           sector: row.sector as string | null,
+          contactName: row.contact_name as string | null,
+          email: row.email as string | null,
+          phone: row.phone as string | null,
         })),
       });
     } catch (err) {
@@ -186,11 +206,11 @@ export function buildRouter(db: Pool): Router {
   });
 
   // ── Projects ─────────────────────────────────────────────────────────────────
-  router.get('/projects',             authenticate(db), projectCtrl.list);
+  router.get('/projects',             authenticate(db), authorize('ADMIN', 'COMMERCIAL'), projectCtrl.list);
   router.get('/projects/:id/follow-ups', authenticate(db), authorize('COMMERCIAL', 'ADMIN'), projectCtrl.listProjectFollowUps);
   router.post('/projects/:id/follow-ups', authenticate(db), authorize('COMMERCIAL', 'ADMIN'), projectCtrl.createFollowUp);
   router.patch('/projects/:id/follow-ups/:followUpId', authenticate(db), authorize('COMMERCIAL', 'ADMIN'), projectCtrl.setFollowUpCompletion);
-  router.get('/projects/:id',         authenticate(db), projectCtrl.getOne);
+  router.get('/projects/:id',         authenticate(db), authorize('ADMIN', 'COMMERCIAL'), projectCtrl.getOne);
   router.post('/projects',            authenticate(db), authorize('COMMERCIAL', 'ADMIN'), projectCtrl.create);
   router.patch('/projects/:id',       authenticate(db), authorize('COMMERCIAL', 'ADMIN'), projectCtrl.update);
   router.post('/projects/:id/submit', authenticate(db), authorize('COMMERCIAL', 'ADMIN'), projectCtrl.submit);
@@ -210,7 +230,8 @@ export function buildRouter(db: Pool): Router {
   router.get('/campaigns/:id/report.pdf', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), campaignCtrl.reportPdf);
 
   // ── Facturation nécessaire au portail annonceur ──────────────────────────────
-  router.get('/billing/invoices', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), billingCtrl.list);
+  router.get('/billing/invoices', authenticate(db), authorize('ADMIN', 'COMMERCIAL', 'VIEWER'), billingCtrl.list);
+  router.get('/billing/invoices/:id/pdf', authenticate(db), authorize('ADMIN', 'COMMERCIAL', 'VIEWER'), billingCtrl.downloadPdf);
   router.get('/billing/eligible-quotes', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), billingCtrl.eligibleQuotes);
   router.post('/billing/invoices', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), billingCtrl.create);
   router.patch('/billing/invoices/:id/issue', authenticate(db), authorize('ADMIN', 'COMMERCIAL'), billingCtrl.issue);
@@ -219,17 +240,25 @@ export function buildRouter(db: Pool): Router {
   // ── Portail annonceur : accès OTP et espace personnel ────────────────────────
   router.post('/client-portal/auth/start', clientPortalCtrl.startAuth);
   router.post('/client-portal/auth/verify', clientPortalCtrl.verifyAuth);
+  router.post('/client-portal/auth/password', clientPortalCtrl.passwordAuth);
+  router.put('/client-portal/password', clientPortalAuth, clientPortalCtrl.changePassword);
   router.post('/client-portal/auth/logout', clientPortalAuth, clientPortalCtrl.logout);
   router.get('/client-portal/me', clientPortalAuth, clientPortalCtrl.me);
   router.get('/client-portal/requests', clientPortalAuth, clientPortalCtrl.requestsList);
   router.get('/client-portal/quotes', clientPortalAuth, clientPortalCtrl.quotesList);
+  router.get('/client-portal/orders', clientPortalAuth, businessModulesCtrl.clientOrders);
+  router.get('/client-portal/orders/:id/pdf', clientPortalAuth, clientPortalCtrl.orderPdf);
+  router.get('/client-portal/credit-notes', clientPortalAuth, businessModulesCtrl.clientCreditNotes);
   router.get('/client-portal/quotes/:id/pdf', clientPortalAuth, clientPortalCtrl.quotePdf);
   router.get('/client-portal/campaigns', clientPortalAuth, clientPortalCtrl.campaignsList);
   router.get('/client-portal/campaigns/:id/report.pdf', clientPortalAuth, clientPortalCtrl.campaignPdf);
   router.get('/client-portal/invoices', clientPortalAuth, clientPortalCtrl.invoicesList);
+  router.get('/client-portal/invoices/:id/pdf', clientPortalAuth, clientPortalCtrl.invoicePdf);
   router.get('/client-portal/documents', clientPortalAuth, clientPortalCtrl.documentsList);
   router.get('/client-portal/messages', clientPortalAuth, clientPortalCtrl.messagesList);
   router.post('/client-portal/messages', clientPortalAuth, clientPortalCtrl.sendMessage);
+  router.get('/client-portal/notifications', clientPortalAuth, clientPortalCtrl.notificationsList);
+  router.patch('/client-portal/messages/:reference/read', clientPortalAuth, clientPortalCtrl.markMessagesRead);
 
   // ── Centre de notifications des collaborateurs ──────────────────────────────
   router.get('/notifications', authenticate(db), notificationCtrl.list);

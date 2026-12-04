@@ -16,6 +16,13 @@ export class QuoteWorkflowController {
     if (!rows.some((item) => item.reference === reference)) throw Errors.forbidden('accès à une demande attribuée à un autre commercial');
   }
 
+  private async assertConversationAccess(req: Request, reference: string): Promise<void> {
+    if (req.user!.role !== 'COMMERCIAL') return;
+    if (!await this.repository.canAccessConversation(reference, req.user!.id)) {
+      throw Errors.forbidden('accès à une conversation attribuée à un autre commercial');
+    }
+  }
+
   listPipeline = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const status = typeof req.query.status === 'string' && STATUSES.has(req.query.status as PipelineStatus)
@@ -23,7 +30,10 @@ export class QuoteWorkflowController {
       const search = typeof req.query.search === 'string' ? req.query.search.slice(0, 100) : undefined;
       const ownerId = req.user!.role === 'COMMERCIAL' ? req.user!.id : undefined;
       const items = await this.repository.listPipeline({ ownerId, status, search });
-      res.json({ success: true, data: { items, metrics: {
+      const visibleItems = req.user!.role === 'VIEWER'
+        ? items.map(({ fullName: _fullName, email: _email, phone: _phone, city: _city, brief: _brief, plan: _plan, ...summary }) => summary)
+        : items;
+      res.json({ success: true, data: { items: visibleItems, metrics: {
         total: items.length,
         unassigned: items.filter((item) => !item.assignedTo).length,
         overdueResponses: items.filter((item) => item.responseOverdue).length,
@@ -38,7 +48,7 @@ export class QuoteWorkflowController {
   listTargets = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
       const monthStart = typeof req.query.month === 'string' ? req.query.month : new Date().toISOString().slice(0, 7) + '-01';
-      if (!/^\\d{4}-\\d{2}-01$/.test(monthStart) || !Number.isFinite(Date.parse(monthStart))) {
+      if (!/^\d{4}-\d{2}-01$/.test(monthStart) || !Number.isFinite(Date.parse(monthStart))) {
         return next(Errors.validation({ field: 'month' }));
       }
       const ownerId = req.user!.role === 'COMMERCIAL' ? req.user!.id : undefined;
@@ -52,7 +62,7 @@ export class QuoteWorkflowController {
       const monthStart = req.body?.monthStart;
       const targetWonCount = req.body?.targetWonCount;
       const targetAmountHT = req.body?.targetAmountHT;
-      if (!UUID.test(userId) || typeof monthStart !== 'string' || !/^\\d{4}-\\d{2}-01$/.test(monthStart) ||
+      if (!UUID.test(userId) || typeof monthStart !== 'string' || !/^\d{4}-\d{2}-01$/.test(monthStart) ||
           !Number.isInteger(targetWonCount) || targetWonCount < 0 || targetWonCount > 10000 ||
           typeof targetAmountHT !== 'number' || !Number.isFinite(targetAmountHT) || targetAmountHT < 0 || targetAmountHT > 1_000_000_000_000) {
         return next(Errors.validation({ field: 'commercialTarget' }));
@@ -81,6 +91,13 @@ export class QuoteWorkflowController {
       if (!PIPELINE_TRANSITIONS[current.status].includes(status as PipelineStatus)) {
         return next(new AppError('PIPELINE_TRANSITION_INVALID', `Transition impossible : ${current.status} → ${status}.`, 409));
       }
+      if (status === 'ACCEPTE' && current.latestQuote?.status !== 'ACCEPTED') {
+        return next(new AppError(
+          'QUOTE_ACCEPTANCE_REQUIRED',
+          'Une demande ne peut passer à « acceptée » qu’après acceptation de son devis par le client.',
+          409
+        ));
+      }
       res.json({ success: true, data: await this.repository.updateStatus(reference, status as PipelineStatus, req.user!.id, note) });
     } catch (error) { next(error); }
   };
@@ -106,6 +123,12 @@ export class QuoteWorkflowController {
       await this.assertAccess(req, req.params.reference);
       if (!await this.repository.getRequestId(req.params.reference)) return next(Errors.notFound('quote_request', req.params.reference));
       res.json({ success: true, data: await this.repository.listActivities(req.params.reference) });
+    } catch (error) { next(error); }
+  };
+
+  listConversations = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      res.json({ success: true, data: await this.repository.listConversations(req.user!.id) });
     } catch (error) { next(error); }
   };
 
@@ -152,6 +175,13 @@ export class QuoteWorkflowController {
       if (!REFERENCE.test(reference)) return next(Errors.validation({ field: 'reference' }));
       await this.assertAccess(req, reference);
       res.json({ success: true, data: await this.repository.listQuoteVersions(reference) });
+    } catch (error) { next(error); }
+  };
+
+  listQuotes = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const ownerId = req.user!.role === 'COMMERCIAL' ? req.user!.id : undefined;
+      res.json({ success: true, data: await this.repository.listQuotes(ownerId) });
     } catch (error) { next(error); }
   };
 
@@ -235,8 +265,9 @@ export class QuoteWorkflowController {
     try {
       const { reference } = req.params;
       if (!REFERENCE.test(reference)) return next(Errors.validation({ field: 'reference' }));
-      await this.assertAccess(req, reference);
+      await this.assertConversationAccess(req, reference);
       if (!await this.repository.getRequestId(reference)) return next(Errors.notFound('quote_request', reference));
+      await this.repository.markMessagesRead(reference, req.user!.id);
       res.json({ success: true, data: await this.repository.listMessages(reference) });
     } catch (error) { next(error); }
   };
@@ -248,7 +279,7 @@ export class QuoteWorkflowController {
       if (!REFERENCE.test(reference) || !body || body.length > 4000) {
         return next(Errors.validation({ field: 'reference/body', maxLength: 4000 }));
       }
-      await this.assertAccess(req, reference);
+      await this.assertConversationAccess(req, reference);
       res.status(201).json({
         success: true,
         data: await this.repository.addCommercialMessage(reference, req.user!.id, body),

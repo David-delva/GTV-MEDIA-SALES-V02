@@ -23,6 +23,34 @@ export function GtvLogo({ compact = false }: { compact?: boolean }) {
   );
 }
 
+function ShellNavLink({ to, label, active }: { to: string; label: string; active: boolean }) {
+  return (
+    <Link
+      to={to}
+      className={`relative flex h-full items-center px-3 text-sm font-semibold transition-colors ${
+        active ? 'text-[#0055B8]' : 'text-slate-500 hover:text-slate-900'
+      }`}
+    >
+      {label}
+      {active && <span className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-[#0055B8]" />}
+    </Link>
+  );
+}
+
+function MobileMenuLink({ to, label, active }: { to: string; label: string; active: boolean }) {
+  return (
+    <Link
+      to={to}
+      onClick={(event) => event.currentTarget.closest('details')?.removeAttribute('open')}
+      className={`rounded-lg px-3 py-2.5 text-sm font-semibold ${
+        active ? 'bg-blue-50 text-[#0055B8]' : 'text-slate-600 hover:bg-slate-50'
+      }`}
+    >
+      {label}
+    </Link>
+  );
+}
+
 export function AppShell({
   children,
   title,
@@ -35,104 +63,66 @@ export function AppShell({
   const location = useLocation();
   const navigate = useNavigate();
   const { user, logout } = useAuthStore();
-  const onProjects = location.pathname.startsWith('/projects');
-  const onRequests = location.pathname.startsWith('/demandes-visiteurs');
-  const onPipeline = location.pathname.startsWith('/pipeline-commercial');
-  const onAdmin = location.pathname.startsWith('/admin');
-  const onInventory = location.pathname.startsWith('/inventaire-publicitaire');
-  const onDirection = location.pathname.startsWith('/direction');
-  const onCampaigns = location.pathname.startsWith('/campagnes');
-  const onBilling = location.pathname.startsWith('/facturation');
-  const onAudience = location.pathname.startsWith('/audience-donnees');
+  const isManager = user?.role === 'ADMIN';
+  const isViewer = user?.role === 'VIEWER';
+  const dashboardPath = isManager ? '/admin' : isViewer ? '/direction' : '/dashboard-commercial';
+  const roleLinks = [
+    { to: dashboardPath, label: 'Dashboard' },
+    { to: '/devis', label: 'Devis' },
+    { to: '/commandes', label: 'Commandes' },
+    { to: '/facturation', label: 'Factures' },
+    { to: '/avoirs', label: 'Avoirs' },
+    { to: '/clients', label: 'Clients' },
+    { to: '/catalogues', label: 'Catalogues et tarifs' },
+    ...(isManager ? [{ to: '/admin?tab=users', label: 'Paramétrage' }] : []),
+  ];
+  const isLinkActive = (to: string) => {
+    const path = to.split('?')[0];
+    return location.pathname === path || location.pathname.startsWith(path + '/');
+  };
   const handleLogout = () => {
     logout();
-    navigate('/', { replace: true });
+    navigate('/login', { replace: true });
   };
 
   return (
     <div className="gtv-shell">
-      <header className="gtv-topbar sticky top-0 z-40 flex h-auto min-h-[68px] flex-wrap items-center gap-y-1 px-4 py-2 sm:h-[68px] sm:flex-nowrap sm:px-5 sm:py-0 lg:px-8">
-        <Link to="/projects" aria-label="Retour aux projets">
+      <header className="gtv-topbar sticky top-0 z-40 flex h-auto min-h-[68px] flex-wrap items-center gap-y-1 px-4 py-2 xl:h-[68px] xl:flex-nowrap xl:px-5 xl:py-0 lg:px-8">
+        <Link to={dashboardPath} aria-label="Retour à l'espace principal">
           <GtvLogo />
         </Link>
 
-        <nav className="order-3 flex h-9 w-full items-center gap-1 overflow-x-auto sm:order-none sm:ml-10 sm:h-full sm:w-auto" aria-label="Navigation principale">
-          <Link
-            to="/projects"
-            className={`relative flex h-full items-center px-3 text-sm font-semibold transition-colors ${
-              onProjects ? 'text-[#0055B8]' : 'text-slate-500 hover:text-slate-900'
-            }`}
-          >
-            Projets
-            {onProjects && <span className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-[#0055B8]" />}
-          </Link>
-          {(user?.role === 'COMMERCIAL' || user?.role === 'ADMIN') && (
-            <Link to="/pipeline-commercial" className={onPipeline ? 'relative flex h-full items-center px-3 text-sm font-semibold text-[#0055B8]' : 'relative flex h-full items-center px-3 text-sm font-semibold text-slate-500 hover:text-slate-900'}>
-              Pipeline {onPipeline && <span className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-[#0055B8]" />}
-            </Link>
-          )}
-          {(user?.role === 'COMMERCIAL' || user?.role === 'ADMIN') && (
-            <Link
-              to="/demandes-visiteurs"
-              className={`relative flex h-full items-center px-3 text-sm font-semibold transition-colors ${
-                onRequests ? 'text-[#0055B8]' : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              Demandes visiteurs
-              {onRequests && <span className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-[#0055B8]" />}
-            </Link>
-          )}
-          {(user?.role === 'COMMERCIAL' || user?.role === 'ADMIN') && (
-            <Link to="/campagnes" className={onCampaigns ? 'relative flex h-full items-center px-3 text-sm font-semibold text-[#0055B8]' : 'relative flex h-full items-center px-3 text-sm font-semibold text-slate-500 hover:text-slate-900'}>
-              Campagnes {onCampaigns && <span className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-[#0055B8]" />}
-            </Link>
-          )}
-          {(user?.role === 'COMMERCIAL' || user?.role === 'ADMIN') && (
-            <Link to="/facturation" className={onBilling ? 'relative flex h-full items-center px-3 text-sm font-semibold text-[#0055B8]' : 'relative flex h-full items-center px-3 text-sm font-semibold text-slate-500 hover:text-slate-900'}>
-              Facturation {onBilling && <span className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-[#0055B8]" />}
-            </Link>
-          )}
-          {user?.role === 'ADMIN' && (
-            <Link to="/audience-donnees" className={onAudience ? 'relative flex h-full items-center px-3 text-sm font-semibold text-[#0055B8]' : 'relative flex h-full items-center px-3 text-sm font-semibold text-slate-500 hover:text-slate-900'}>
-              Audiences {onAudience && <span className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-[#0055B8]" />}
-            </Link>
-          )}
-          {(user?.role === 'COMMERCIAL' || user?.role === 'ADMIN') && (
-            <Link
-              to="/inventaire-publicitaire"
-              className={onInventory ? 'relative flex h-full items-center px-3 text-sm font-semibold text-[#0055B8]' : 'relative flex h-full items-center px-3 text-sm font-semibold text-slate-500 hover:text-slate-900'}
-            >
-              Inventaire
-              {onInventory && <span className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-[#0055B8]" />}
-            </Link>
-          )}
-          {(user?.role === 'VIEWER' || user?.role === 'ADMIN') && (
-            <Link
-              to="/direction"
-              className={onDirection ? 'relative flex h-full items-center px-3 text-sm font-semibold text-[#0055B8]' : 'relative flex h-full items-center px-3 text-sm font-semibold text-slate-500 hover:text-slate-900'}
-            >
-              Direction
-              {onDirection && <span className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-[#0055B8]" />}
-            </Link>
-          )}
-          {user?.role === 'ADMIN' && (
-            <Link
-              to="/admin"
-              className={`relative flex h-full items-center px-3 text-sm font-semibold transition-colors ${
-                onAdmin ? 'text-[#0055B8]' : 'text-slate-500 hover:text-slate-900'
-              }`}
-            >
-              Administration
-              {onAdmin && <span className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-[#0055B8]" />}
-            </Link>
-          )}
+        <div className="relative order-3 w-full xl:hidden">
+          <details>
+            <summary className="flex h-10 cursor-pointer list-none items-center justify-between rounded-lg border border-slate-200 bg-white px-3 text-sm font-bold text-slate-700">
+              Navigation
+              <span aria-hidden="true" className="text-slate-400">⌄</span>
+            </summary>
+            <div className="absolute left-0 right-0 top-full z-50 mt-2 grid max-h-[65vh] grid-cols-2 gap-1 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 shadow-xl">
+              {roleLinks.map((item) => <MobileMenuLink key={item.to} to={item.to} label={item.label} active={isLinkActive(item.to)} />)}
+            </div>
+          </details>
+        </div>
+
+        <nav className="hidden h-full items-center gap-1 xl:ml-8 xl:flex" aria-label="Navigation principale">
+          {roleLinks.slice(0, 3).map((item) => <ShellNavLink key={item.to} to={item.to} label={item.label} active={isLinkActive(item.to)} />)}
+          <details className="relative h-full">
+            <summary className="flex h-full cursor-pointer list-none items-center px-3 text-sm font-semibold text-slate-500 hover:text-slate-900">
+              Plus <span className="ml-1 text-[10px]">{roleLinks.length - 3}</span>
+            </summary>
+            <div className="absolute right-0 top-[calc(100%-2px)] z-50 min-w-56 rounded-xl border border-slate-200 bg-white p-2 shadow-xl">
+              {roleLinks.slice(3).map((item) => <Link key={item.to} className="block rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50" to={item.to}>{item.label}</Link>)}
+            </div>
+          </details>
         </nav>
 
         <div className="ml-auto flex items-center gap-2 sm:gap-3">
-          <NotificationBell />
+          {user?.role === 'COMMERCIAL' && <NotificationBell />}
           <div className="hidden text-right sm:block">
             <div className="text-sm font-semibold text-slate-800">{user?.name ?? 'Utilisateur'}</div>
-            <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">{user?.role}</div>
+            <div className="text-[11px] font-medium tracking-wide text-slate-400">
+              {user?.role === 'VIEWER' ? 'Direction' : user?.role === 'ADMIN' ? 'Admin' : user?.role === 'COMMERCIAL' ? 'Commercial' : ''}
+            </div>
           </div>
           <div className="grid h-9 w-9 place-items-center rounded-full bg-[#eef3fb] text-xs font-bold text-[#0055B8]">
             {(user?.name ?? 'U').charAt(0).toUpperCase()}
@@ -168,7 +158,7 @@ export function VisitorShell({ children }: { children: React.ReactNode }) {
         </Link>
         <nav className="ml-auto flex items-center gap-3 sm:gap-6" aria-label="Navigation visiteurs">
           <Link to="/campagne" className="hidden text-sm font-semibold text-slate-600 transition hover:text-[#0055B8] sm:inline">
-            Préparer ma campagne
+            Créer un devis
           </Link>
           <Link to="/espace-client" className="text-sm font-semibold text-slate-600 transition hover:text-[#0055B8]">Espace client</Link>
           <Link
