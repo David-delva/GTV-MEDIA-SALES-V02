@@ -1,11 +1,15 @@
 import { Request, Response, NextFunction } from 'express';
-import { Errors } from '../errors/AppError';
+import { AppError, Errors } from '../errors/AppError';
 import { AdminClientRepository } from '../repositories/AdminClientRepository';
+import { ClientPortalAccessService } from '../services/ClientPortalAccessService';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export class AdminClientController {
-  constructor(private readonly repository: AdminClientRepository) {}
+  constructor(
+    private readonly repository: AdminClientRepository,
+    private readonly portalAccess?: ClientPortalAccessService
+  ) {}
 
   list = async (_req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
@@ -50,6 +54,60 @@ export class AdminClientController {
       const updated = await this.repository.setActive(id, req.body.isActive);
       if (!updated) return next(Errors.notFound('client', id));
       res.json({ success: true, data: { id, isActive: req.body.isActive } });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  invite = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const { id } = req.params;
+      if (!UUID_PATTERN.test(id)) return next(Errors.validation({ field: 'id' }));
+      const client = await this.repository.findById(id);
+      if (!client) return next(Errors.notFound('client', id));
+      if (!client.email) {
+        return next(new AppError(
+          'CLIENT_PORTAL_EMAIL_MISSING',
+          'Ce client n’a pas d’adresse e-mail de connexion.',
+          409
+        ));
+      }
+      if (!client.isActive) {
+        return next(new AppError(
+          'CLIENT_PORTAL_CLIENT_INACTIVE',
+          'Réactivez le client avant de lui envoyer un accès au portail.',
+          409
+        ));
+      }
+      if (!this.portalAccess) {
+        return next(new AppError(
+          'CLIENT_PORTAL_INVITATION_UNAVAILABLE',
+          'Le service d’invitation est momentanément indisponible.',
+          503
+        ));
+      }
+      const invitation = await this.portalAccess.createInvitation(
+        client.email,
+        'ACTIVATION',
+        req.user?.id ?? null
+      );
+      if (!invitation) {
+        return next(new AppError(
+          'CLIENT_PORTAL_INVITATION_UNAVAILABLE',
+          'Aucun contact actif n’est associé à ce client.',
+          409
+        ));
+      }
+      const emailSent = await this.portalAccess.sendInvitation(invitation);
+      res.status(201).json({
+        success: true,
+        data: {
+          email: invitation.email,
+          expiresAt: invitation.expiresAt,
+          invitationUrl: this.portalAccess.invitationUrl(invitation),
+          emailSent,
+        },
+      });
     } catch (error) {
       next(error);
     }

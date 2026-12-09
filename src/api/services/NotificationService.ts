@@ -15,7 +15,7 @@ export class NotificationService {
     await this.db.query(
       `INSERT INTO notification(channel,template_code,recipient,payload,status,sent_at,
          recipient_user_id,title,body,event_code,dedupe_key)
-       VALUES('internal',$2,$1,$3::jsonb,'SENT',NOW(),$1,$4,$5,$2,$6)
+       VALUES('internal',$2,$1::text,$3::jsonb,'SENT',NOW(),$1::uuid,$4,$5,$2,$6)
        ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING`,
       [userId,eventCode,JSON.stringify({eventCode,...metadata}),title,body,dedupeKey ?? null]
     );
@@ -120,7 +120,12 @@ export class NotificationService {
        FROM sales_invoice i JOIN quote_request qr ON qr.id=i.quote_request_id
        JOIN contact c ON c.id=qr.contact_id
        LEFT JOIN "user" u ON u.id=qr.assigned_to
-       WHERE i.status IN ('ISSUED','PARTIAL','OVERDUE') AND i.due_date<CURRENT_DATE`
+       WHERE i.status IN ('ISSUED','PARTIAL','OVERDUE') AND i.due_date<CURRENT_DATE
+         AND (
+           i.amount_ttc
+           - COALESCE((SELECT SUM(p.amount) FROM invoice_payment p WHERE p.invoice_id=i.id),0)
+           - COALESCE((SELECT SUM(n.amount_ttc) FROM sales_credit_note n WHERE n.invoice_id=i.id AND n.status='ISSUED'),0)
+         ) > 0.01`
     );
     for(const invoice of invoices) {
       await this.db.query(`UPDATE sales_invoice SET status='OVERDUE' WHERE id=$1 AND status<>'OVERDUE'`,[invoice.id]);

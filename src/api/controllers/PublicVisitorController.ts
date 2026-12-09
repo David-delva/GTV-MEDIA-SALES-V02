@@ -179,16 +179,19 @@ export class PublicVisitorController {
       const brief = body.brief as Record<string, unknown> | undefined;
       const contact = body.contact as Record<string, unknown> | undefined;
       const selectionsInput = body.selections;
+      const clientPortalEmail = typeof req.clientPortalEmail === 'string'
+        ? normalizeEmail(req.clientPortalEmail)
+        : null;
       const defaultRateCardId = optionalUuid(body.rateCardId);
       if (body.rateCardId !== undefined && body.rateCardId !== null && !defaultRateCardId) {
         return next(Errors.validation({ field: 'rateCardId' }));
       }
 
       const emailVerification = body.emailVerification as Record<string, unknown> | undefined;
-      if (!emailVerification || typeof emailVerification.challengeId !== 'string' ||
+      if (!clientPortalEmail && (!emailVerification || typeof emailVerification.challengeId !== 'string' ||
           !UUID_PATTERN.test(emailVerification.challengeId) ||
           typeof emailVerification.token !== 'string' ||
-          !/^[A-Za-z0-9_-]{40,60}$/.test(emailVerification.token)) {
+          !/^[A-Za-z0-9_-]{40,60}$/.test(emailVerification.token))) {
         return next(Errors.validation({ field: 'emailVerification' }));
       }
 
@@ -196,17 +199,18 @@ export class PublicVisitorController {
       const contactMissing = requiredContact.filter(
         (key) => typeof contact?.[key] !== 'string' || !(contact[key] as string).trim()
       );
-      if (contactMissing.length) {
+      if (!clientPortalEmail && contactMissing.length) {
         return next(Errors.validation({ required: contactMissing }));
       }
+      const contactEmail = clientPortalEmail ?? normalizeEmail(contact?.email);
       const phoneValue = typeof contact?.phone === 'string' ? contact.phone.trim() : '';
       const phoneDigits = phoneValue.replace(/\D/g, '');
-      if (!contact || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizeEmail(contact.email)) ||
-          normalizeEmail(contact.email).length > 150 ||
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail) ||
+          contactEmail.length > 150 ||
           (phoneValue && (!/^[+0-9().\s-]{7,30}$/.test(phoneValue) || phoneDigits.length < 7 || phoneDigits.length > 15)) ||
-          (contact.firstName !== undefined && contact.firstName !== null && typeof contact.firstName !== 'string') ||
-          (contact.lastName !== undefined && contact.lastName !== null && typeof contact.lastName !== 'string') ||
-          (contact.companyName !== undefined && contact.companyName !== null && typeof contact.companyName !== 'string')) {
+          (contact?.firstName !== undefined && contact.firstName !== null && typeof contact.firstName !== 'string') ||
+          (contact?.lastName !== undefined && contact.lastName !== null && typeof contact.lastName !== 'string') ||
+          (contact?.companyName !== undefined && contact.companyName !== null && typeof contact.companyName !== 'string')) {
         return next(Errors.validation({ field: 'contact.email' }));
       }
       if (
@@ -282,10 +286,15 @@ export class PublicVisitorController {
 
       const submission: VisitorSubmission = {
         rateCardId: defaultRateCardId,
-        emailVerification: {
-          challengeId: emailVerification.challengeId as string,
-          token: emailVerification.token as string,
-        },
+        ...(emailVerification && typeof emailVerification.challengeId === 'string' &&
+          typeof emailVerification.token === 'string'
+          ? {
+            emailVerification: {
+              challengeId: emailVerification.challengeId,
+              token: emailVerification.token,
+            },
+          }
+          : {}),
         brief: {
           objective: brief.objective,
           targetSegment: typeof brief.targetSegment === 'string' ? brief.targetSegment : null,
@@ -295,21 +304,23 @@ export class PublicVisitorController {
           sectorCode: optionalText(brief.sectorCode, 50),
         },
         contact: {
-          companyName: optionalText(contact.companyName, 200) ?? 'Particulier',
-          fullName: optionalText(contact.fullName, 150) ?? '',
-          firstName: optionalText(contact.firstName, 75),
-          lastName: optionalText(contact.lastName, 75),
-          email: normalizeEmail(contact.email),
-          phone: optionalText(contact.phone, 30),
-          city: optionalText(contact.city, 100),
-          consentMarketing: contact.consentMarketing === true,
-          saveProfile: contact.saveProfile === true,
+          companyName: optionalText(contact?.companyName, 200) ?? 'Particulier',
+          fullName: optionalText(contact?.fullName, 150) ?? '',
+          firstName: optionalText(contact?.firstName, 75),
+          lastName: optionalText(contact?.lastName, 75),
+          email: contactEmail,
+          phone: optionalText(contact?.phone, 30),
+          city: optionalText(contact?.city, 100),
+          consentMarketing: contact?.consentMarketing === true,
+          saveProfile: contact?.saveProfile === true,
         },
         selections,
         message: message || null,
       };
 
-      const result = await this.repository.submit(submission);
+      const result = clientPortalEmail
+        ? await this.repository.submit(submission, clientPortalEmail)
+        : await this.repository.submit(submission);
       if (this.notifications) {
         try {
         await this.notifications.notifyActiveCommercialTeam(

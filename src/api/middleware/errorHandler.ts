@@ -23,6 +23,19 @@ export function errorHandler(
     return;
   }
 
+  // Erreurs de transport (JSON malformé, corps trop volumineux, etc.) :
+  // on renvoie le statut 4xx prévu par Express plutôt qu'une 500 trompeuse.
+  const transportError = err as Error & { status?: number; statusCode?: number };
+  const transportStatus = transportError.statusCode ?? transportError.status;
+  if (transportStatus && transportStatus >= 400 && transportStatus < 500) {
+    const body: ApiResponse<never> = {
+      success: false,
+      error: { code: 'INVALID_REQUEST', message: 'Requête invalide.' },
+    };
+    res.status(transportStatus).json(body);
+    return;
+  }
+
   // Erreur inattendue — on ne leak pas les détails internes en production
   console.error('[UNHANDLED ERROR]', err);
   res.status(500).json({

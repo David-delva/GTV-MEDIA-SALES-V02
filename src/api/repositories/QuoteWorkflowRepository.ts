@@ -665,7 +665,7 @@ export class QuoteWorkflowRepository {
     }));
   }
 
-  async listConversations(ownerId: string) {
+  async listConversations(ownerId: string, includeAll = false) {
     const { rows } = await this.db.query(
       `SELECT qr.reference,qr.objective,qr.status,a.company_name,
               latest.body AS last_message,latest.created_at AS last_message_at,
@@ -683,10 +683,10 @@ export class QuoteWorkflowRepository {
            AND m.author_type='PROSPECT' AND m.read_at IS NULL
        ) unread ON TRUE
        WHERE qr.deleted_at IS NULL
-         AND (qr.assigned_to=$1 OR qr.assigned_to IS NULL)
+         AND ($2::boolean = TRUE OR qr.assigned_to=$1 OR qr.assigned_to IS NULL)
        ORDER BY COALESCE(latest.created_at,qr.submitted_at) DESC NULLS LAST
        LIMIT 250`,
-      [ownerId]
+      [ownerId, includeAll]
     );
     return rows.map((row) => ({
       reference: String(row.reference),

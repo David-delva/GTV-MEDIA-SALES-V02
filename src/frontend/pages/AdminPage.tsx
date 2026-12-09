@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { AppShell } from '../components/ui/AppShell';
+import { ConversationCenter } from '../components/conversations/ConversationCenter';
 import { useAuthStore } from '../store/authStore';
 import {
   adminUsersApi,
@@ -15,13 +16,15 @@ import {
   type FormatDto,
 } from '../services/api';
 import { downloadXlsx, printTableAsPdf } from '../../utils/exports';
+import { mediaImageForCategory } from '../utils/mediaAssets';
 
-type AdminTab = 'overview' | 'rates' | 'clients' | 'users';
+type AdminTab = 'overview' | 'rates' | 'clients' | 'messages' | 'users';
 
 const TABS: Array<{ id: AdminTab; label: string }> = [
   { id: 'overview', label: 'Vue d’ensemble' },
   { id: 'rates', label: 'Catalogues et tarifs' },
   { id: 'clients', label: 'Clients' },
+  { id: 'messages', label: 'Messagerie' },
   { id: 'users', label: 'Paramétrage' },
 ];
 
@@ -150,6 +153,9 @@ export function AdminPage() {
                 onError={setError}
               />
             )}
+            {tab === 'messages' && (
+              <ConversationCenter viewer="admin" />
+            )}
           </div>
         )}
       </main>
@@ -197,6 +203,7 @@ function OverviewPanel({
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
             <QuickAction title="Gérer les tarifs" description="Préparer, compléter et activer une grille." onClick={() => onSelect('rates')} />
             <QuickAction title="Gérer les clients" description="Créer, modifier et désactiver des annonceurs." onClick={() => onSelect('clients')} />
+            <QuickAction title="Répondre aux clients" description="Lire et traiter les messages des demandes de devis." onClick={() => onSelect('messages')} />
             <QuickAction title="Paramétrage" description="Configurer les documents, les taxes et les utilisateurs." onClick={() => onSelect('users')} />
           </div>
         </section>
@@ -246,6 +253,7 @@ function RateCardsPanel({
   const [validFrom, setValidFrom] = useState(today);
   const [validTo, setValidTo] = useState('');
   const [creating, setCreating] = useState(false);
+  const [uploadingFormatId, setUploadingFormatId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState('');
   const [lineFormatId, setLineFormatId] = useState('');
   const [daypart, setDaypart] = useState('DAY');
@@ -294,6 +302,29 @@ function RateCardsPanel({
       onError(error instanceof Error ? error.message : 'La création de la grille a échoué.');
     } finally {
       setCreating(false);
+    }
+  };
+
+  const uploadFormatImage = async (format: FormatDto, file: File) => {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      onError('Choisissez une image JPEG, PNG ou WebP.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      onError('L’image ne doit pas dépasser 5 Mo.');
+      return;
+    }
+
+    onError(null);
+    setUploadingFormatId(format.id);
+    try {
+      const imageDataUrl = await readFileAsDataUrl(file);
+      await formatsApi.uploadImage(format.id, imageDataUrl);
+      await onChanged(`L’image du format « ${format.label} » a été mise à jour.`);
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'Impossible d’enregistrer cette image.');
+    } finally {
+      setUploadingFormatId(null);
     }
   };
 
@@ -428,6 +459,56 @@ function RateCardsPanel({
           {creating ? 'Création…' : 'Créer une grille'}
         </button>
       </form>
+
+      <section className="surface-card p-5 sm:p-6">
+        <div>
+          <p className="text-xs font-bold uppercase tracking-wide text-[#0055B8]">Catalogue publicitaire</p>
+          <h2 className="mt-1 text-lg font-bold text-slate-900">Images des formats</h2>
+          <p className="mt-1 text-xs leading-5 text-slate-500">
+            Ajoutez ou remplacez les visuels affichés sur la page d’accueil et dans le parcours de devis. JPEG, PNG ou WebP, 5 Mo maximum.
+          </p>
+        </div>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {formats.map((format) => {
+            const fallbackImage = mediaImageForCategory(format.category);
+            return (
+              <article key={format.id} className="flex min-w-0 items-center gap-3 rounded-xl border border-slate-200 p-3">
+                <img
+                  src={format.hasImage ? formatsApi.imageUrl(format.id) : fallbackImage.src}
+                  alt={format.hasImage ? `Visuel du format ${format.label}` : fallbackImage.alt}
+                  onError={(event) => {
+                    event.currentTarget.onerror = null;
+                    event.currentTarget.src = fallbackImage.src;
+                  }}
+                  className="h-16 w-20 shrink-0 rounded-lg bg-slate-100 object-cover"
+                />
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-bold text-slate-800">{format.label}</p>
+                  <p className="text-xs text-slate-500">{format.category}{format.durationSec ? ` · ${format.durationSec} s` : ''}</p>
+                  <label
+                    htmlFor={`format-image-${format.id}`}
+                    className={`mt-2 inline-flex cursor-pointer text-xs font-bold text-[#0055B8] hover:underline ${uploadingFormatId === format.id ? 'pointer-events-none opacity-50' : ''}`}
+                  >
+                    {uploadingFormatId === format.id ? 'Envoi…' : format.hasImage ? 'Changer l’image' : 'Ajouter une image'}
+                  </label>
+                  <input
+                    id={`format-image-${format.id}`}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    disabled={uploadingFormatId === format.id}
+                    onChange={(event) => {
+                      const file = event.currentTarget.files?.[0];
+                      event.currentTarget.value = '';
+                      if (file) void uploadFormatImage(format, file);
+                    }}
+                    className="sr-only"
+                  />
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      </section>
 
       <div className="grid items-start gap-5 xl:grid-cols-[1fr_1.15fr]">
         <div className="space-y-3">
@@ -596,6 +677,8 @@ function ClientsPanel({
   const [activeFilter, setActiveFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [saving, setSaving] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [invitingId, setInvitingId] = useState<string | null>(null);
+  const [invitation, setInvitation] = useState<{ email: string; url: string; emailSent: boolean } | null>(null);
 
   const visibleClients = clients.filter((client) => {
     const matchesSearch = `${client.name} ${client.sector ?? ''} ${client.contactName ?? ''} ${client.email ?? ''}`.toLocaleLowerCase('fr').includes(search.trim().toLocaleLowerCase('fr'));
@@ -648,6 +731,35 @@ function ClientsPanel({
       onError(error instanceof Error ? error.message : 'Impossible de modifier l’état du client.');
     } finally {
       setUpdatingId(null);
+    }
+  };
+
+  const inviteClient = async (client: AdminClientDto) => {
+    onError(null);
+    setInvitingId(client.id);
+    try {
+      const { data } = await clientsApi.inviteToPortal(client.id);
+      setInvitation({ email: data.email, url: data.invitationUrl, emailSent: data.emailSent });
+      onChanged(
+        clients.map((item) => item.id === client.id ? { ...item, portalInvitationPending: true } : item),
+        data.emailSent
+          ? `Invitation envoyée à ${data.email}. Le lien reste valable jusqu’au ${formatDate(data.expiresAt.slice(0, 10))}.`
+          : `Invitation créée pour ${data.email}. L’e-mail n’a pas pu partir : copiez le lien affiché.`
+      );
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'Impossible de préparer l’accès au portail.');
+    } finally {
+      setInvitingId(null);
+    }
+  };
+
+  const copyInvitation = async () => {
+    if (!invitation) return;
+    try {
+      await navigator.clipboard.writeText(invitation.url);
+      onChanged(clients, 'Lien d’activation copié dans le presse-papiers.');
+    } catch {
+      onError('La copie automatique a échoué. Sélectionnez le lien puis copiez-le manuellement.');
     }
   };
 
@@ -705,6 +817,20 @@ function ClientsPanel({
             <button type="button" disabled={!visibleClients.length} onClick={() => printTableAsPdf('Portefeuille clients',['Nom','Secteur','Contact principal','E-mail','Téléphone','Statut','Date de création'],visibleClients.map((client) => [client.name,client.sector,client.contactName,client.email,client.phone,client.isActive?'Actif':'Désactivé',client.createdAt.slice(0,10)]))} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-[#0055B8] hover:bg-[#eef3fb] disabled:opacity-40">Exporter PDF</button>
           </div>
         </div>
+        {invitation && (
+          <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold text-emerald-900">
+                Lien d’activation pour {invitation.email}
+                {invitation.emailSent ? ' · e-mail envoyé' : ' · à transmettre manuellement'}
+              </p>
+              <button type="button" onClick={() => void copyInvitation()} className="rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100">
+                Copier le lien
+              </button>
+            </div>
+            <input readOnly value={invitation.url} aria-label="Lien d’activation du portail" className="mt-2 w-full rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs text-slate-700" />
+          </div>
+        )}
         <div className="mt-4 grid gap-2 sm:grid-cols-[1fr_auto]">
           <label className="sr-only" htmlFor="admin-client-search">Rechercher un client</label>
           <input id="admin-client-search" type="search" value={search} onChange={(event) => setSearch(event.target.value)} className="form-control" placeholder="Rechercher un nom ou un secteur…" />
@@ -725,10 +851,21 @@ function ClientsPanel({
                     {client.contactName || 'Contact non renseigné'} · {client.email || 'E-mail non renseigné'}
                     {client.phone ? ` · ${client.phone}` : ''}
                   </p>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Portail : {client.portalPasswordConfigured
+                      ? 'mot de passe configuré'
+                      : client.portalInvitationPending
+                        ? 'invitation en attente'
+                        : 'accès non activé'}
+                    {client.portalLastLoginAt ? ` · dernière connexion le ${formatDate(client.portalLastLoginAt.slice(0, 10))}` : ''}
+                  </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <StatusBadge status={client.isActive ? 'ACTIVE' : 'INACTIVE'} />
                   <button type="button" onClick={() => { setEditingId(client.id); setName(client.name); setSector(client.sector ?? ''); setContactName(client.contactName ?? ''); setEmail(client.email ?? ''); setPhone(client.phone ?? ''); }} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-[#0055B8] hover:bg-[#eef3fb]">Modifier</button>
+                  <button type="button" disabled={!client.isActive || !client.email || invitingId === client.id} onClick={() => void inviteClient(client)} className="rounded-lg border border-emerald-200 px-3 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50">
+                    {invitingId === client.id ? 'Préparation…' : client.portalPasswordConfigured ? 'Réinitialiser l’accès' : 'Inviter au portail'}
+                  </button>
                   <button type="button" disabled={updatingId === client.id} onClick={() => void toggleActive(client)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-50">
                     {updatingId === client.id ? '…' : client.isActive ? 'Désactiver' : 'Réactiver'}
                   </button>
@@ -1076,6 +1213,18 @@ function formatDate(value: string): string {
 function localDate(): string {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Impossible de lire le fichier image.'));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('Impossible de lire le fichier image.'));
+    reader.readAsDataURL(file);
+  });
 }
 
 function nextDate(value: string): string {

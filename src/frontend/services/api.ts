@@ -72,10 +72,17 @@ export interface FormatDto {
   label: string;
   category: string;
   durationSec: number | null;
+  hasImage: boolean;
 }
 
 export const formatsApi = {
   list: () => request<FormatDto[]>('/formats'),
+  imageUrl: (id: string) => `${BASE_URL}/formats/${encodeURIComponent(id)}/image`,
+  uploadImage: (id: string, imageDataUrl: string) =>
+    request<{ id: string }>(`/admin/formats/${encodeURIComponent(id)}/image`, {
+      method: 'PUT',
+      body: JSON.stringify({ imageDataUrl }),
+    }),
 };
 
 // ── Rate Cards ────────────────────────────────────────────────────────────────
@@ -220,11 +227,19 @@ export const clientsApi = {
       method: 'PATCH',
       body: JSON.stringify({ isActive }),
     }),
+  inviteToPortal: (id: string) =>
+    request<{ email: string; expiresAt: string; invitationUrl: string; emailSent: boolean }>(
+      `/admin/clients/${id}/portal-invitation`,
+      { method: 'POST' }
+    ),
 };
 
 export interface AdminClientDto extends ClientDto {
   isActive: boolean;
   createdAt: string;
+  portalPasswordConfigured?: boolean;
+  portalLastLoginAt?: string | null;
+  portalInvitationPending?: boolean;
 }
 
 export interface ProjectDto {
@@ -339,6 +354,7 @@ export interface VisitorCatalogLine {
     formatId: string;
     formatLabel: string;
     category: string;
+    hasImage: boolean;
     durationSec: number | null;
     daypart: string;
     channel: string;
@@ -787,6 +803,25 @@ export interface QuoteConversationDto {
   unreadCount: number;
 }
 
+export interface DirectMessageDto {
+  id: string;
+  advertiserId: string;
+  authorType: 'CLIENT' | 'SALES' | 'SYSTEM';
+  body: string;
+  createdAt: string;
+  readAt: string | null;
+}
+
+export interface ClientDirectConversationDto {
+  advertiserId: string;
+  companyName: string;
+  contactName: string | null;
+  contactEmail: string | null;
+  lastMessage: string | null;
+  lastMessageAt: string | null;
+  unreadCount: number;
+}
+
 export const quoteWorkflowApi = {
   list: (search = '') => request<{ items: QuoteWorkflowDto[]; metrics: QuotePipelineMetrics }>(
     `/commercial/pipeline${search ? `?search=${encodeURIComponent(search)}` : ''}`
@@ -814,6 +849,13 @@ export const quoteWorkflowApi = {
   messages: (reference: string) =>
     request<QuoteMessageDto[]>(`/commercial/pipeline/${encodeURIComponent(reference)}/messages`),
   conversations: () => request<QuoteConversationDto[]>('/commercial/conversations'),
+  clientConversations: () => request<ClientDirectConversationDto[]>('/commercial/client-conversations'),
+  clientMessages: (advertiserId: string) =>
+    request<DirectMessageDto[]>(`/commercial/client-conversations/${encodeURIComponent(advertiserId)}/messages`),
+  sendClientMessage: (advertiserId: string, body: string) =>
+    request<DirectMessageDto>(`/commercial/client-conversations/${encodeURIComponent(advertiserId)}/messages`, {
+      method: 'POST', body: JSON.stringify({ body }),
+    }),
   sendMessage: (reference: string, body: string) =>
     request<QuoteMessageDto>(`/commercial/pipeline/${encodeURIComponent(reference)}/messages`, {
       method: 'POST', body: JSON.stringify({ body }),
@@ -1253,9 +1295,93 @@ export interface ClientPortalNotificationDto {
   reference: string;
 }
 
+export type ClientPortalDocumentSource =
+  | 'SALES'
+  | 'LEGACY_QUOTE'
+  | 'LEGACY_ORDER'
+  | 'LEGACY_INVOICE'
+  | 'LEGACY_CREDIT_NOTE';
+
+export type ClientPortalDocumentType = 'DEVIS' | 'BON_COMMANDE' | 'FACTURE' | 'AVOIR';
+
+export interface ClientPortalSalesPaymentDto {
+  id: string;
+  paymentDate: string;
+  amount: number;
+  method: string;
+  reference: string | null;
+}
+
+export interface ClientPortalSalesDocumentDto {
+  id: string;
+  source: ClientPortalDocumentSource;
+  documentType: ClientPortalDocumentType;
+  number: string;
+  status: string;
+  displayStatus: string;
+  documentDate: string;
+  dueDate: string | null;
+  subject: string | null;
+  externalReference: string | null;
+  totalHt: number;
+  totalTva: number;
+  totalCss: number;
+  totalTtc: number;
+  paidAmount: number;
+  creditedAmount: number;
+  balance: number;
+  currency: string;
+  parentNumber: string | null;
+  pdfUrl: string | null;
+  canDecide: boolean;
+  payments: ClientPortalSalesPaymentDto[];
+}
+
+export interface ClientPortalSalesSummaryDto {
+  counts: {
+    quotes: number;
+    pendingQuotes: number;
+    orders: number;
+    invoices: number;
+    creditNotes: number;
+    totalDocuments: number;
+  };
+  financials: {
+    invoicedTtc: number;
+    paidTtc: number;
+    creditedTtc: number;
+    balance: number;
+    overdue: number;
+  };
+  recentDocuments: ClientPortalSalesDocumentDto[];
+  currency: string;
+}
+
+export interface ClientPortalSalesDocumentDetailDto extends ClientPortalSalesDocumentDto {
+  lines: Array<{
+    id: string;
+    description: string;
+    quantity: number;
+    unit: string | null;
+    unitPrice: number;
+    discountPct: number;
+    lineTotal: number;
+  }>;
+  terms: string | null;
+  children: Array<{
+    id: string;
+    documentType: string;
+    number: string;
+    totalTtc: number;
+    status: string;
+    displayStatus: string;
+    documentDate: string;
+  }>;
+}
+
 export const clientPortalApi = {
   startAuth: (email: string) =>
-    request<{ challengeId: string; message: string }>('/client-portal/auth/start', {
+    request<{ challengeId: string; message: string; devCode?: string }>('/client-portal/auth/start', {
       method: 'POST', body: JSON.stringify({ email }),
     }),
   verifyAuth: (challengeId: string, code: string) =>
@@ -1266,12 +1392,35 @@ export const clientPortalApi = {
     request<{ token: string; email: string; expiresInDays: number }>('/client-portal/auth/password', {
       method: 'POST', body: JSON.stringify({ email, password }),
     }),
+  requestPasswordReset: (email: string) =>
+    request<{ message: string; devToken?: string }>('/client-portal/auth/request-reset', {
+      method: 'POST', body: JSON.stringify({ email }),
+    }),
+  activate: (token: string, password: string) =>
+    request<{ token: string; email: string; expiresInDays: number }>('/client-portal/auth/activate', {
+      method: 'POST', body: JSON.stringify({ token, password }),
+    }),
+  resetPassword: (token: string, password: string) =>
+    request<{ token: string; email: string; expiresInDays: number }>('/client-portal/auth/reset', {
+      method: 'POST', body: JSON.stringify({ token, password }),
+    }),
   changePassword: (token: string, payload: { currentPassword?: string; newPassword: string }) =>
     clientPortalRequest<{ updated: boolean }>(token, '/client-portal/password', {
       method: 'PUT', body: JSON.stringify(payload),
     }),
   logout: (token: string) => clientPortalRequest<{ loggedOut: boolean }>(token, '/client-portal/auth/logout', { method: 'POST' }),
   me: (token: string) => clientPortalRequest<{ email: string; contacts: Array<Record<string, string | null>>; passwordConfigured: boolean; authMethod: 'OTP' | 'PASSWORD' }>(token, '/client-portal/me'),
+  salesSummary: (token: string) => clientPortalRequest<ClientPortalSalesSummaryDto>(token, '/client-portal/sales/summary'),
+  salesDocuments: (token: string, type?: ClientPortalDocumentType) =>
+    clientPortalRequest<ClientPortalSalesDocumentDto[]>(token, `/client-portal/sales/documents${type ? `?type=${encodeURIComponent(type)}` : ''}`),
+  salesDocument: (token: string, id: string) =>
+    clientPortalRequest<ClientPortalSalesDocumentDetailDto>(token, `/client-portal/sales/documents/${encodeURIComponent(id)}`),
+  decideSalesQuote: (token: string, id: string, decision: 'ACCEPTE' | 'REFUSE', reason?: string) =>
+    clientPortalRequest<{ id: string; number: string | null; status: 'ACCEPTE' | 'REFUSE' }>(
+      token,
+      `/client-portal/sales/documents/${encodeURIComponent(id)}/decision`,
+      { method: 'POST', body: JSON.stringify({ decision, reason: reason || undefined }) }
+    ),
   requests: (token: string) => clientPortalRequest<ClientPortalRequestDto[]>(token, '/client-portal/requests'),
   quotes: (token: string) => clientPortalRequest<ClientPortalQuoteDto[]>(token, '/client-portal/quotes'),
   campaigns: (token: string) => clientPortalRequest<ClientPortalCampaignDto[]>(token, '/client-portal/campaigns'),
@@ -1280,12 +1429,23 @@ export const clientPortalApi = {
   creditNotes: (token: string) => clientPortalRequest<ClientPortalCreditNoteDto[]>(token, '/client-portal/credit-notes'),
   documents: (token: string) => clientPortalRequest<ClientPortalDocumentDto[]>(token, '/client-portal/documents'),
   messages: (token: string) => clientPortalRequest<ClientPortalMessageDto[]>(token, '/client-portal/messages'),
+  directMessages: (token: string) => clientPortalRequest<DirectMessageDto[]>(token, '/client-portal/direct-messages'),
+  sendDirectMessage: (token: string, body: string) =>
+    clientPortalRequest<DirectMessageDto>(token, '/client-portal/direct-messages', {
+      method: 'POST', body: JSON.stringify({ body }),
+    }),
+  markDirectMessagesRead: (token: string) =>
+    clientPortalRequest<{ read: boolean; count: number }>(token, '/client-portal/direct-messages/read', { method: 'PATCH' }),
   notifications: (token: string) => clientPortalRequest<ClientPortalNotificationDto[]>(token, '/client-portal/notifications'),
   markMessagesRead: (token: string, reference: string) =>
     clientPortalRequest<{ reference: string; read: boolean }>(token, `/client-portal/messages/${encodeURIComponent(reference)}/read`, { method: 'PATCH' }),
   sendMessage: (token: string, quoteRequestId: string, body: string) =>
     clientPortalRequest<ClientPortalMessageDto>(token, '/client-portal/messages', {
       method: 'POST', body: JSON.stringify({ quoteRequestId, body }),
+    }),
+  submitQuoteRequest: (token: string, payload: Omit<VisitorRequestPayload, 'emailVerification'>) =>
+    clientPortalRequest<{ reference: string; trackingToken: string }>(token, '/client-portal/quote-requests', {
+      method: 'POST', body: JSON.stringify(payload),
     }),
 };
 

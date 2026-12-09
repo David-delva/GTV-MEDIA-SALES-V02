@@ -115,4 +115,38 @@ describe('BusinessModulesController', () => {
     expect(client.query).toHaveBeenCalledWith('ROLLBACK');
     expect(response.json).not.toHaveBeenCalled();
   });
+
+  test('cancels an unpaid invoice when an issued credit note covers its full amount', async () => {
+    const creditNoteId = '30000000-0000-4000-8000-000000000001';
+    const client = {
+      query: jest.fn()
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{ id: creditNoteId, credit_note_number: 'GTV-AV-2026-000001', status: 'DRAFT', invoice_id: invoiceId, assigned_to: null }] })
+        .mockResolvedValueOnce({ rows: [{
+          id: creditNoteId, credit_note_number: 'GTV-AV-2026-000001', status: 'ISSUED',
+          amount_ht: '100', tva_rate: '10', amount_tva: '10', css_rate: '1', amount_css: '1',
+          amount_ttc: '111', currency: 'XAF', issued_at: new Date('2026-01-01T00:00:00.000Z'),
+        }] })
+        .mockResolvedValueOnce({ rows: [{ amount_ttc: '111', paid_amount: '0', credited_amount: '111' }] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [] }),
+      release: jest.fn(),
+    };
+    const controller = new BusinessModulesController({ connect: jest.fn().mockResolvedValue(client) } as never);
+    const response = responseHarness();
+    const next = jest.fn();
+
+    await controller.issueCreditNote(
+      { params: { id: creditNoteId }, user: { id: adminId, role: 'ADMIN' } } as unknown as Request,
+      response as unknown as Response,
+      next as NextFunction
+    );
+
+    expect(client.query).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE sales_invoice SET status=$2'),
+      [invoiceId, 'CANCELLED']
+    );
+    expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+    expect(next).not.toHaveBeenCalled();
+  });
 });

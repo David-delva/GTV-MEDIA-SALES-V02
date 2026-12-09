@@ -17,10 +17,12 @@ const SOUND_SETTING_KEY = 'gtv_notifications_sound';
 
 export function NotificationBell({
   mode = 'staff',
+  tone = 'on-light',
   token,
   onClientMessage,
 }: {
   mode?: 'staff' | 'client';
+  tone?: 'on-light' | 'on-dark';
   token?: string;
   onClientMessage?: (reference: string) => void;
 }) {
@@ -110,16 +112,26 @@ export function NotificationBell({
     try {
       if (mode === 'client') {
         if (!token || !item.reference) return;
-        await clientPortalApi.markMessagesRead(token, item.reference);
-        setItems((current) => current.filter((entry) => entry.reference !== item.reference));
-        setCount((current) => Math.max(0, current - currentItemsForReference(item.reference!)));
-        onClientMessage?.(item.reference);
+        if (item.reference === 'DIRECT') {
+          await clientPortalApi.markDirectMessagesRead(token);
+          const directUnread = items.filter((entry) => entry.reference === 'DIRECT' && !entry.read_at).length;
+          setItems((current) => current.filter((entry) => entry.reference !== 'DIRECT'));
+          setCount((current) => Math.max(0, current - directUnread));
+          onClientMessage?.('DIRECT');
+        } else {
+          await clientPortalApi.markMessagesRead(token, item.reference);
+          setItems((current) => current.filter((entry) => entry.reference !== item.reference));
+          setCount((current) => Math.max(0, current - currentItemsForReference(item.reference!)));
+          onClientMessage?.(item.reference);
+        }
       } else {
         await notificationsApi.markRead(item.id);
         setItems((current) => current.map((entry) => entry.id === item.id ? { ...entry, read_at: new Date().toISOString() } : entry));
         setCount((current) => Math.max(0, current - 1));
-        if (item.event_code === 'CLIENT_MESSAGE' && item.reference) {
-          navigate(`/devis?conversation=${encodeURIComponent(item.reference)}`);
+        if (item.event_code === 'DIRECT_CLIENT_MESSAGE' && item.reference) {
+          navigate(`/messagerie?client=${encodeURIComponent(item.reference)}`);
+        } else if (item.event_code === 'CLIENT_MESSAGE' && item.reference) {
+          navigate(`/messagerie?conversation=${encodeURIComponent(item.reference)}`);
         }
       }
       setOpen(false);
@@ -140,12 +152,16 @@ export function NotificationBell({
         aria-label={`Notifications, ${count} non lue(s)`}
         aria-expanded={open}
         onClick={() => { setOpen((value) => !value); if (!open) void refresh(); }}
-        className="relative grid h-9 w-9 place-items-center rounded-full border border-slate-200 bg-white text-slate-600 transition hover:border-slate-300 hover:bg-slate-50"
+        className={`relative grid h-9 w-9 place-items-center rounded-full border transition ${
+          tone === 'on-dark'
+            ? 'border-white/25 bg-white/10 text-white hover:bg-white/20'
+            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50'
+        }`}
       >
         <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
           <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
-        {count > 0 && <span className="absolute -right-1 -top-1 grid min-h-4 min-w-4 place-items-center rounded-full bg-[#008060] px-1 text-[9px] font-bold text-white">{count > 99 ? '99+' : count}</span>}
+        {count > 0 && <span className="absolute -right-1 -top-1 grid min-h-4 min-w-4 place-items-center rounded-full bg-[#009A44] px-1 text-[9px] font-bold text-white ring-2 ring-white">{count > 99 ? '99+' : count}</span>}
       </button>
       {open && (
         <div className="absolute right-0 top-12 z-50 w-[min(92vw,380px)] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
@@ -177,7 +193,7 @@ export function NotificationBell({
                       <time className="text-[10px] text-slate-400">{new Intl.DateTimeFormat('fr-FR', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(item.created_at))}</time>
                       {!item.read_at && (
                         <button type="button" onClick={() => void markRead(item)} className="text-[10px] font-bold text-[#008060] hover:underline">
-                          {mode === 'client' || item.event_code === 'CLIENT_MESSAGE' ? 'Ouvrir' : 'Marquer comme lue'}
+                          {mode === 'client' || item.event_code === 'CLIENT_MESSAGE' || item.event_code === 'DIRECT_CLIENT_MESSAGE' ? 'Ouvrir' : 'Marquer comme lue'}
                         </button>
                       )}
                     </div>

@@ -134,6 +134,46 @@ describe('PublicVisitorController', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
+  test('submits an authenticated client request without email verification', async () => {
+    const { controller, repository, response, next } = createHarness();
+    const portalEmail = 'client@example.com';
+    const payload = {
+      ...validPayload,
+      emailVerification: undefined,
+      contact: { ...validPayload.contact, email: 'untrusted@example.invalid' },
+    };
+
+    await controller.submitRequest(
+      { body: payload, clientPortalEmail: portalEmail } as unknown as Request,
+      response as unknown as Response,
+      next as NextFunction
+    );
+
+    expect(repository.submit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contact: expect.objectContaining({ email: portalEmail }),
+      }),
+      portalEmail
+    );
+    expect(repository.submit.mock.calls[0][0]).not.toHaveProperty('emailVerification');
+    expect(response.status).toHaveBeenCalledWith(201);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  test('still requires email verification for unauthenticated requests', async () => {
+    const { controller, repository, response, next } = createHarness();
+
+    await controller.submitRequest(
+      { body: { ...validPayload, emailVerification: undefined } } as Request,
+      response as unknown as Response,
+      next as NextFunction
+    );
+
+    expect(repository.submit).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 400 }));
+    expect(response.json).not.toHaveBeenCalled();
+  });
+
   test('rejects an invalid objective without persisting personal data', async () => {
     const { controller, repository, response, next } = createHarness();
     const payload = { ...validPayload, brief: { ...validPayload.brief, objective: 'UNKNOWN' } };

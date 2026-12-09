@@ -92,8 +92,26 @@ describe('QuoteWorkflowController', () => {
       next as NextFunction
     );
 
-    expect(repository.listConversations).toHaveBeenCalledWith(commercialId);
+    expect(repository.listConversations).toHaveBeenCalledWith(commercialId, false);
     expect(response.json).toHaveBeenCalledWith({ success: true, data: conversations });
     expect(next).not.toHaveBeenCalled();
+  });
+
+  test('lets the administration read every conversation', async () => {
+    const conversations = [{ reference: 'GTV-2026-ABCD1234', unreadCount: 2 }];
+    const adminId = '30000000-0000-4000-8000-000000000002';
+    const repository = { listConversations: jest.fn().mockResolvedValue(conversations) };
+    const controller = new QuoteWorkflowController(repository as never);
+    const response = { json: jest.fn() };
+    const next = jest.fn();
+
+    await controller.listConversations(
+      { user: { id: adminId, role: 'ADMIN' } } as unknown as Request,
+      response as unknown as Response,
+      next as NextFunction
+    );
+
+    expect(repository.listConversations).toHaveBeenCalledWith(adminId, true);
+    expect(response.json).toHaveBeenCalledWith({ success: true, data: conversations });
   });
 });

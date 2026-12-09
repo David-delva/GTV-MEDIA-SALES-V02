@@ -38,7 +38,7 @@ export class BillingController {
         amount_ht:Number(row.amount_ht),tva_rate:Number(row.tva_rate),amount_tva:Number(row.amount_tva),
         css_rate:Number(row.css_rate),amount_css:Number(row.amount_css),amount_ttc:Number(row.amount_ttc),
       paid_amount:Number(row.paid_amount),credited_amount:Number(row.credited_amount),
-      balance:Math.max(0,Number(row.amount_ttc)-Number(row.paid_amount)-Number(row.credited_amount))}))});
+      balance:row.status==='CANCELLED'?0:Math.max(0,Number(row.amount_ttc)-Number(row.paid_amount)-Number(row.credited_amount))}))});
     }catch(error){next(error);}
   };
 
@@ -110,7 +110,7 @@ export class BillingController {
         `SELECT qr.assigned_to FROM sales_invoice i JOIN quote_request qr ON qr.id=i.quote_request_id WHERE i.id=$1`,
         [req.params.id]);
       if(!access.rows[0])return next(Errors.notFound('invoice',req.params.id));
-      if(req.user!.role==='COMMERCIAL'&&String(access.rows[0].assigned_to??'')!==req.user!.id)
+      if(req.user!.role==='COMMERCIAL'&&access.rows[0].assigned_to&&String(access.rows[0].assigned_to)!==req.user!.id)
         return next(Errors.forbidden('Cette facture ne vous est pas attribuée.'));
       const {rows}=await this.db.query(
         `UPDATE sales_invoice SET status='ISSUED',issued_at=COALESCE(issued_at,NOW())

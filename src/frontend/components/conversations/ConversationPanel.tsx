@@ -28,8 +28,12 @@ export function ConversationPanel({
   onSend,
   sending,
   error,
+  canReply = true,
+  heading = 'Conversations',
+  sidebarTitle = 'Demandes de devis',
+  emptyListText,
 }: {
-  viewer: 'client' | 'commercial';
+  viewer: 'client' | 'commercial' | 'admin';
   conversations: ConversationSummary[];
   selectedReference: string | null;
   messages: ConversationMessage[];
@@ -39,6 +43,10 @@ export function ConversationPanel({
   onSend: () => void;
   sending: boolean;
   error: string | null;
+  canReply?: boolean;
+  heading?: string;
+  sidebarTitle?: string;
+  emptyListText?: string;
 }) {
   const endOfMessages = useRef<HTMLDivElement>(null);
   const selected = conversations.find((item) => item.reference === selectedReference) ?? null;
@@ -56,25 +64,27 @@ export function ConversationPanel({
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
         <div>
           <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#008060]">GTV Media Sales</p>
-          <h2 className="mt-1 text-lg font-bold text-slate-900">Conversations</h2>
+          <h2 className="mt-1 text-lg font-bold text-slate-900">{heading}</h2>
         </div>
         <span className="rounded-full bg-emerald-50 px-3 py-1 text-[10px] font-bold text-emerald-800">
-          Client · Commercial
+          {viewer === 'client' ? 'Client · Équipe GTV' : viewer === 'admin' ? 'Administration · Client' : 'Commercial · Client'}
         </span>
       </header>
 
       <div className="grid min-h-[520px] lg:grid-cols-[310px_minmax(0,1fr)]">
         <aside className="border-b border-slate-200 bg-slate-50/70 lg:border-b-0 lg:border-r">
           <div className="border-b border-slate-200 px-4 py-3">
-            <p className="text-xs font-bold text-slate-800">Demandes de devis</p>
+            <p className="text-xs font-bold text-slate-800">{sidebarTitle}</p>
             <p className="mt-1 text-[11px] text-slate-500">{conversations.length} conversation(s)</p>
           </div>
           <div className="max-h-[220px] overflow-y-auto lg:max-h-[470px]">
             {conversations.length === 0 ? (
               <p className="px-4 py-8 text-center text-xs leading-5 text-slate-500">
-                {viewer === 'client'
+                {emptyListText ?? (viewer === 'client'
                   ? 'Aucune demande de devis n’est encore associée à votre compte.'
-                  : 'Aucune demande ne figure dans votre portefeuille commercial.'}
+                  : viewer === 'admin'
+                    ? 'Aucune conversation n’est encore ouverte sur les demandes de devis.'
+                    : 'Aucune demande ne figure dans votre portefeuille commercial.')}
               </p>
             ) : conversations.map((item) => (
               <button
@@ -143,25 +153,33 @@ export function ConversationPanel({
                 onSubmit={(event) => { event.preventDefault(); onSend(); }}
               >
                 {error && <p role="alert" className="mb-2 text-xs text-red-600">{error}</p>}
-                <div className="flex items-end gap-2">
-                  <textarea
-                    value={draft}
-                    onChange={(event) => onDraftChange(event.target.value)}
-                    maxLength={4000}
-                    rows={2}
-                    placeholder="Écrire un message…"
-                    aria-label="Votre message"
-                    className="min-h-[48px] flex-1 resize-y rounded-xl border border-slate-300 px-3 py-2.5 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-[#008060] focus:ring-2 focus:ring-emerald-100"
-                  />
-                  <button
-                    type="submit"
-                    disabled={sending || !draft.trim()}
-                    className="rounded-xl bg-[#008060] px-4 py-3 text-xs font-bold text-white transition hover:bg-[#006e52] disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {sending ? 'Envoi…' : 'Envoyer'}
-                  </button>
-                </div>
-                <p className="mt-2 text-right text-[10px] text-slate-400">{draft.length}/4000</p>
+                {canReply ? (
+                  <>
+                    <div className="flex items-end gap-2">
+                      <textarea
+                        value={draft}
+                        onChange={(event) => onDraftChange(event.target.value)}
+                        maxLength={4000}
+                        rows={2}
+                        placeholder="Écrire un message…"
+                        aria-label="Votre message"
+                        className="min-h-[48px] flex-1 resize-y rounded-xl border border-slate-300 px-3 py-2.5 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-[#008060] focus:ring-2 focus:ring-emerald-100"
+                      />
+                      <button
+                        type="submit"
+                        disabled={sending || !draft.trim()}
+                        className="rounded-xl bg-[#008060] px-4 py-3 text-xs font-bold text-white transition hover:bg-[#006e52] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {sending ? 'Envoi…' : 'Envoyer'}
+                      </button>
+                    </div>
+                    <p className="mt-2 text-right text-[10px] text-slate-400">{draft.length}/4000</p>
+                  </>
+                ) : (
+                  <p className="text-center text-xs text-slate-500" role="status">
+                    Consultation en lecture seule : la réponse est réservée aux rôles commerciaux et administrateurs.
+                  </p>
+                )}
               </form>
             </>
           ) : (

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ScoreBadge } from '../components/ui/ScoreBadge';
 import { VisitorShell } from '../components/ui/AppShell';
-import { visitorApi } from '../services/api';
+import { clientPortalApi, formatsApi, visitorApi } from '../services/api';
 import { catalogChannelName, catalogDaypartName, catalogProductName } from '../utils/catalogDisplay';
 import { mediaImageForCategory } from '../utils/mediaAssets';
 import type {
@@ -36,6 +36,12 @@ const CAMPAIGN_STEPS = [
   'Décrivez votre campagne',
   'Vérifiez',
   'Vérifier l’e-mail',
+  'Transmettez votre demande',
+] as const;
+const CLIENT_CAMPAIGN_STEPS = [
+  'Découvrez et choisissez les formats',
+  'Décrivez votre campagne',
+  'Vérifiez',
   'Transmettez votre demande',
 ] as const;
 
@@ -89,7 +95,18 @@ const optionKey = (line: Pick<VisitorCatalogLine, 'formatId' | 'daypart' | 'chan
 export function VisitorCampaignPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const prefilledEmail = (location.state as { email?: unknown } | null)?.email;
+  const campaignState = location.state as { email?: unknown; clientPortalToken?: unknown } | null;
+  const prefilledEmail = campaignState?.email;
+  const statePortalToken = typeof campaignState?.clientPortalToken === 'string'
+    ? campaignState.clientPortalToken
+    : null;
+  const storedPortalToken = typeof window !== 'undefined'
+    ? window.sessionStorage.getItem('gtv_client_portal_token')
+    : null;
+  const [clientPortalToken, setClientPortalToken] = useState<string | null>(
+    () => statePortalToken || storedPortalToken || null
+  );
+  const isClientPortal = Boolean(clientPortalToken);
   const [catalog, setCatalog] = useState<VisitorCatalogDto | null>(null);
   const [brief, setBrief] = useState<BriefState>(EMPTY_BRIEF);
   const [contact, setContact] = useState<ContactState>(EMPTY_CONTACT);
@@ -99,14 +116,17 @@ export function VisitorCampaignPage() {
   const [productSearch, setProductSearch] = useState('');
   const [scores, setScores] = useState<ScoredOptionDto[]>([]);
   const [step, setStep] = useState(1);
-  const [emailStage, setEmailStage] = useState<EmailStage>('email');
+  const [emailStage, setEmailStage] = useState<EmailStage>(isClientPortal ? 'campaign' : 'email');
   const [emailDraft, setEmailDraft] = useState(typeof prefilledEmail === 'string' ? prefilledEmail : '');
   const [challengeEmail, setChallengeEmail] = useState('');
   const [emailChallengeId, setEmailChallengeId] = useState<string | null>(null);
   const [emailVerificationToken, setEmailVerificationToken] = useState<string | null>(null);
   const [otpCode, setOtpCode] = useState('');
   const [emailBusy, setEmailBusy] = useState(false);
-  const [existingClient, setExistingClient] = useState(false);
+  const [existingClient, setExistingClient] = useState(isClientPortal);
+  const [clientPortalSessionStatus, setClientPortalSessionStatus] = useState<'loading' | 'valid' | 'invalid'>(
+    isClientPortal ? 'loading' : 'valid'
+  );
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [scoring, setScoring] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -125,6 +145,48 @@ export function VisitorCampaignPage() {
       .finally(() => { if (active) setLoadingCatalog(false); });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!clientPortalToken) return;
+    let active = true;
+    clientPortalApi.me(clientPortalToken)
+      .then(({ data }) => {
+        if (!active) return;
+        const accountContact = data.contacts[0] ?? {};
+        const fullName = accountContact.full_name ?? '';
+        const nameParts = fullName.trim().split(/\s+/);
+        setEmailDraft(data.email);
+        setChallengeEmail(data.email);
+        setContact({
+          ...EMPTY_CONTACT,
+          companyName: accountContact.company_name ?? '',
+          fullName,
+          firstName: nameParts[0] ?? '',
+          lastName: nameParts.slice(1).join(' '),
+          email: data.email,
+          phone: accountContact.phone ?? '',
+          city: accountContact.city ?? '',
+          saveProfile: true,
+        });
+        setEmailStage('campaign');
+        setExistingClient(true);
+        setClientPortalSessionStatus('valid');
+      })
+      .catch(() => {
+        if (!active) return;
+        window.sessionStorage.removeItem('gtv_client_portal_token');
+        if (!statePortalToken) {
+          setClientPortalToken(null);
+          setEmailStage('email');
+          setExistingClient(false);
+          setClientPortalSessionStatus('valid');
+          return;
+        }
+        setClientPortalSessionStatus('invalid');
+        setError('Votre session client a expiré. Reconnectez-vous à votre espace client pour transmettre la demande.');
+      });
+    return () => { active = false; };
+  }, [clientPortalToken, statePortalToken]);
 
   const selectedLines = useMemo(() => {
     if (!catalog) return [];
@@ -170,6 +232,8 @@ export function VisitorCampaignPage() {
     .map(([currency, total]) => formatMoney(total, currency))
     .join(' + ');
   const diffusionCount = selectedLines.reduce((sum, item) => sum + item.quantity, 0);
+  const stepLabels = isClientPortal ? CLIENT_CAMPAIGN_STEPS : CAMPAIGN_STEPS;
+  const totalSteps = stepLabels.length;
 
   useEffect(() => {
     if (!mobileCartOpen) return;
@@ -332,18 +396,24 @@ export function VisitorCampaignPage() {
 
   const submitRequest = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (isClientPortal && clientPortalSessionStatus !== 'valid') {
+      setError(clientPortalSessionStatus === 'loading'
+        ? 'Vérification de votre session client en cours…'
+        : 'Votre session client a expiré. Reconnectez-vous à votre espace client.');
+      return;
+    }
     if (!brief.objective) {
       setError('Choisissez l’objectif de votre campagne.');
       setStep(2);
       return;
     }
-    if (!emailChallengeId || !emailVerificationToken) {
+    if (!isClientPortal && (!emailChallengeId || !emailVerificationToken)) {
       setError('Vérifiez votre adresse e-mail avant de transmettre la demande.');
       setEmailStage('email');
       setStep(4);
       return;
     }
-    if (!contact.fullName.trim() || (!existingClient && !contact.phone.trim()) || !contact.email.trim()) {
+    if (!contact.email.trim() || (!isClientPortal && (!contact.fullName.trim() || (!existingClient && !contact.phone.trim())))) {
       setError('Vos coordonnées vérifiées sont incomplètes. Vérifiez votre profil.');
       setEmailStage('personal');
       setStep(4);
@@ -352,9 +422,8 @@ export function VisitorCampaignPage() {
     setSubmitting(true);
     setError(null);
     const selectedRateCardIds = [...new Set(selectedLines.map(({ line }) => line.rateCardId))];
-    const payload: VisitorRequestPayload = {
+    const payload: Omit<VisitorRequestPayload, 'emailVerification'> = {
       rateCardId: selectedRateCardIds.length === 1 ? selectedRateCardIds[0] : null,
-      emailVerification: { challengeId: emailChallengeId, token: emailVerificationToken },
       brief: {
         objective: brief.objective,
         targetSegment: brief.targetSegment || null,
@@ -385,7 +454,12 @@ export function VisitorCampaignPage() {
     };
 
     try {
-      const { data } = await visitorApi.submit(payload);
+      const { data } = isClientPortal && clientPortalToken
+        ? await clientPortalApi.submitQuoteRequest(clientPortalToken, payload)
+        : await visitorApi.submit({
+          ...payload,
+          emailVerification: { challengeId: emailChallengeId!, token: emailVerificationToken! },
+        });
       navigate(`/demande/${encodeURIComponent(data.trackingToken)}`, {
         replace: true,
         state: { reference: data.reference },
@@ -403,42 +477,39 @@ export function VisitorCampaignPage() {
         <Link to="/espace-client" className="text-xs font-semibold text-slate-400 transition hover:text-[#0055B8]">
           ← Espace client
         </Link>
-        <section className="relative mt-5 overflow-hidden rounded-2xl bg-[#00338D] px-6 py-7 text-white shadow-[0_20px_50px_rgba(7,27,58,0.16)] sm:px-9 sm:py-9">
-          <div className="pointer-events-none absolute -right-14 -top-20 h-64 w-64 rounded-full border-[34px] border-white/[0.05]" />
-          <div className="pointer-events-none absolute right-0 top-10 h-2 w-24 rounded-l-full bg-[#FCD116]" />
-          <div className="pointer-events-none absolute right-0 top-16 h-2 w-36 rounded-l-full bg-[#009A44]" />
-          <div className="relative max-w-3xl">
-            <p className="text-xs font-bold uppercase tracking-[0.18em] text-[#FCD116]">Gabon Télévisions · Espace annonceurs</p>
-            <h1 className="mt-3 text-3xl font-bold leading-tight tracking-tight sm:text-4xl">
+        <section className="mt-5 border-l-4 border-[#477367] bg-white px-5 py-6 sm:px-7">
+          <div className="max-w-3xl">
+            <p className="text-sm font-medium text-[#477367]">Gabon Télévisions · Espace annonceurs</p>
+            <h1 className="mt-3 text-3xl font-semibold leading-tight tracking-tight text-[#23353c] sm:text-4xl">
               Créer une demande de devis.
             </h1>
-            <p className="mt-3 max-w-2xl text-sm leading-6 text-white/80 sm:text-base">
+            <p className="mt-3 max-w-2xl text-sm leading-6 text-slate-600 sm:text-base">
               Consultez les formats du catalogue, partagez votre besoin et transmettez votre demande. Un commercial GTV préparera une proposition adaptée.
             </p>
-            <div className="mt-6 flex flex-wrap gap-2 text-xs font-semibold">
-              <span className="rounded-full border border-white/15 bg-white/10 px-3 py-1.5">Sans compte</span>
-              <span className="rounded-full border border-white/15 bg-white/10 px-3 py-1.5">Tarifs indicatifs</span>
-              <span className="rounded-full border border-white/15 bg-white/10 px-3 py-1.5">Demande sans engagement</span>
+            <div className="mt-5 flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-500">
+              <span>{isClientPortal ? 'Depuis votre espace client' : 'Sans compte'}</span>
+              <span>Tarifs indicatifs</span>
+              <span>Demande sans engagement</span>
             </div>
           </div>
         </section>
 
-        <div className="mt-6" aria-label={`Étape ${step} sur 5`}>
+        <div className="mt-6" aria-label={`Étape ${step} sur ${totalSteps}`}>
             <div className="mb-2 flex items-center justify-between gap-3 text-xs font-semibold text-slate-400">
               <span className="truncate">{contact.email ? `Votre demande de devis · ${contact.email}` : 'Préparez votre demande de devis'}</span>
-              <span className="shrink-0">Étape {step} sur 5</span>
+              <span className="shrink-0">Étape {step} sur {totalSteps}</span>
             </div>
-            <div className="grid grid-cols-5 gap-2">
-              {CAMPAIGN_STEPS.map((label, index) => (
+            <div className={`grid gap-2 ${isClientPortal ? 'grid-cols-4' : 'grid-cols-5'}`}>
+              {stepLabels.map((label, index) => (
                 <div key={label}>
-                  <div className={`h-1.5 rounded-full ${index + 1 <= step ? 'bg-[#0055B8]' : 'bg-slate-200'}`} />
-                  <p className={`mt-2 hidden break-words text-[10px] font-semibold sm:block ${index + 1 === step ? 'text-[#0055B8]' : 'text-slate-400'}`}>
+                  <div className={`h-1 rounded-full ${index + 1 <= step ? 'bg-[#477367]' : 'bg-[#e2e0d9]'}`} />
+                  <p className={`mt-2 hidden break-words text-[10px] font-medium sm:block ${index + 1 === step ? 'text-[#315d53]' : 'text-slate-400'}`}>
                     {label}
                   </p>
                 </div>
               ))}
             </div>
-            <p className="mt-2 text-[11px] font-semibold text-[#0055B8] sm:hidden">{CAMPAIGN_STEPS[step - 1]}</p>
+            <p className="mt-2 text-[11px] font-medium text-[#315d53] sm:hidden">{stepLabels[step - 1]}</p>
         </div>
 
         {error && (
@@ -447,7 +518,7 @@ export function VisitorCampaignPage() {
           </div>
         )}
 
-        {step === 4 && emailStage === 'email' && (
+        {!isClientPortal && step === 4 && emailStage === 'email' && (
           <section className="surface-card mt-6 p-5 sm:p-7">
             <SectionHeading number="04" title="Vérifiez votre adresse e-mail" description="Un code à usage unique nous permet de confirmer votre adresse et de retrouver vos coordonnées si vous avez déjà un profil annonceur." />
             <form onSubmit={startEmailVerification} className="mt-6 max-w-xl space-y-4">
@@ -508,7 +579,7 @@ export function VisitorCampaignPage() {
           </section>
         )}
 
-        {step === 4 && emailStage === 'personal' && (
+        {!isClientPortal && step === 4 && emailStage === 'personal' && (
           <form onSubmit={submitPersonalInfo} className="surface-card mt-6 p-5 sm:p-7">
             <SectionHeading number="04" title="Complétez vos coordonnées" description="Votre adresse e-mail est vérifiée. Ces informations permettront à l’équipe GTV de traiter votre demande." />
             <div className="mt-6 grid gap-5 sm:grid-cols-2">
@@ -547,7 +618,7 @@ export function VisitorCampaignPage() {
           </form>
         )}
 
-        {step === 4 && emailStage === 'campaign' && (
+        {!isClientPortal && step === 4 && emailStage === 'campaign' && (
           <section className="surface-card mt-6 p-5 sm:p-7">
             <SectionHeading number="04" title="Adresse e-mail vérifiée" description="Votre adresse e-mail et vos coordonnées sont prêtes. Vous pouvez passer à la transmission de votre demande." />
             <div className="mt-6 grid gap-4 rounded-xl border border-emerald-100 bg-emerald-50/60 p-4 sm:grid-cols-2">
@@ -663,13 +734,12 @@ export function VisitorCampaignPage() {
           <section className="mt-6 pb-24 lg:pb-0">
             <div className="mb-5 flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
               <div>
-                <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#009A44]">Boutique publicitaire</p>
-                <h2 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">Choisissez vos espaces média</h2>
+                <p className="text-sm font-medium text-[#477367]">Nos offres</p>
+                <h2 className="mt-1 text-2xl font-semibold tracking-tight text-[#23353c]">Choisissez vos espaces média</h2>
                 <p className="mt-2 text-sm text-slate-500">Comparez les formats, les périodes et les tarifs avant de composer votre demande.</p>
               </div>
               {catalog?.rateCards.some((card) => card.name.includes('DEMO_FICTIF')) && (
-                <span className="inline-flex w-fit items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800">
-                  <span className="h-2 w-2 rounded-full bg-amber-500" />
+                <span className="inline-flex w-fit items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-800">
                   Boutique démo · tarifs fictifs
                 </span>
               )}
@@ -721,7 +791,7 @@ export function VisitorCampaignPage() {
                           type="button"
                           aria-pressed={activeCategory === category}
                           onClick={() => setActiveCategory(category)}
-                          className={`shrink-0 rounded-full px-4 py-2 text-xs font-bold transition ${activeCategory === category ? 'bg-[#0055B8] text-white shadow-sm' : 'border border-slate-200 bg-white text-slate-600 hover:border-[#0055B8]/30 hover:text-[#0055B8]'}`}
+                          className={`shrink-0 rounded-md px-4 py-2 text-xs font-medium transition ${activeCategory === category ? 'bg-[#e9efec] text-[#315d53]' : 'border border-[#dedbd2] bg-white text-slate-600 hover:border-[#b8c8c0] hover:text-[#315d53]'}`}
                         >
                           {label}
                         </button>
@@ -741,41 +811,49 @@ export function VisitorCampaignPage() {
                         const key = optionKey(line);
                         const quantity = selected[key] ?? 0;
                         const categoryImage = mediaImageForCategory(line.category);
+                        const productImage = line.hasImage ? formatsApi.imageUrl(line.formatId) : categoryImage.src;
                         return (
-                          <article key={key} className={`group overflow-hidden rounded-2xl border bg-white transition ${quantity ? 'border-[#0055B8]/40 shadow-[0_12px_30px_rgba(0,85,184,0.12)]' : 'border-slate-200 shadow-[0_8px_24px_rgba(15,23,42,0.04)] hover:-translate-y-0.5 hover:shadow-lg'}`}>
+                          <article key={key} className={`group overflow-hidden rounded-xl border bg-white transition ${quantity ? 'border-[#477367]' : 'border-[#e7e3da] hover:border-[#b8c8c0]'}`}>
                             <div className="relative flex h-28 items-end justify-between overflow-hidden bg-[#00338D] p-4 text-white">
-                              <img src={categoryImage.src} alt="" aria-hidden="true" loading="lazy" className="absolute inset-0 h-full w-full object-cover transition duration-500 group-hover:scale-105" />
-                              <div className="absolute inset-0 bg-gradient-to-br from-[#00338D]/80 via-[#0055B8]/30 to-[#00338D]/65" />
-                              <div className="absolute right-8 top-5 h-2 w-16 rounded-full bg-[#FCD116]" />
-                              <div className="absolute right-8 top-9 h-2 w-24 rounded-full bg-[#009A44]" />
-                              <span className="relative z-10 rounded-full bg-black/20 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider backdrop-blur">
+                              <img
+                                src={productImage}
+                                alt=""
+                                aria-hidden="true"
+                                loading="lazy"
+                                onError={(event) => {
+                                  event.currentTarget.onerror = null;
+                                  event.currentTarget.src = categoryImage.src;
+                                }}
+                                className="absolute inset-0 h-full w-full object-cover"
+                              />
+                              <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent" />
+                              <span className="relative z-10 text-sm font-medium">
                                 {CATEGORY_LABELS[line.category] ?? line.category}
                               </span>
-                              <span className="relative z-10 text-xs font-semibold text-white/75">GTV · MEDIA</span>
                             </div>
                             <div className="p-4">
                               <div className="flex min-h-[72px] items-start justify-between gap-3">
                                 <div>
-                                  <h3 className="font-bold leading-5 text-slate-900">{catalogProductName(line.formatLabel)}</h3>
+                                  <h3 className="font-semibold leading-5 text-[#23353c]">{catalogProductName(line.formatLabel)}</h3>
                                   <p className="mt-1.5 text-xs leading-5 text-slate-500">
                                     {catalogChannelName(line.channel)} · {catalogDaypartName(line.daypart)}
                                     {line.durationSec ? ` · ${line.durationSec} s` : ''}
                                   </p>
                                   <p className="mt-1 text-[11px] text-slate-400">{line.rateCardName}</p>
                                 </div>
-                                {quantity > 0 && <span className="shrink-0 rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-bold text-emerald-700">Dans le panier</span>}
+                                {quantity > 0 && <span className="shrink-0 text-xs font-medium text-[#477367]">Ajouté</span>}
                               </div>
                               <div className="mt-3 flex items-end justify-between gap-2 border-t border-slate-100 pt-3">
                                 <div>
-                                  <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Tarif indicatif</p>
-                                  <p className="mt-0.5 text-lg font-extrabold tracking-tight text-[#0055B8]">{formatMoney(line.grossPrice, line.currency)}</p>
+                                  <p className="text-xs font-medium text-slate-500">Tarif indicatif</p>
+                                  <p className="mt-0.5 text-lg font-semibold tracking-tight text-[#174f58]">{formatMoney(line.grossPrice, line.currency)}</p>
                                   <p className="text-[11px] text-slate-400">par diffusion</p>
                                 </div>
                                 <button
                                   type="button"
                                   aria-pressed={quantity > 0}
                                   onClick={() => updateQuantity(line, quantity ? '0' : '1')}
-                                  className={`min-h-10 rounded-lg px-3 text-xs font-bold transition ${quantity ? 'border border-slate-200 bg-white text-slate-600 hover:border-red-200 hover:text-red-600' : 'bg-[#0055B8] text-white hover:bg-[#00338D]'}`}
+                                  className={`min-h-10 rounded-md px-3 text-xs font-medium transition ${quantity ? 'border border-[#dedbd2] bg-white text-slate-600 hover:border-red-200 hover:text-red-600' : 'bg-[#0055B8] text-white hover:bg-[#003f89]'}`}
                                 >
                                   {quantity ? 'Retirer' : 'Ajouter au panier'}
                                 </button>
@@ -995,7 +1073,9 @@ export function VisitorCampaignPage() {
             <SectionHeading
               number="03"
               title="Vérifiez votre demande"
-              description="Contrôlez les formats, les quantités et les informations de votre campagne avant de vérifier votre adresse e-mail."
+              description={isClientPortal
+                ? 'Contrôlez les formats, les quantités et les informations de votre campagne avant de transmettre votre demande.'
+                : 'Contrôlez les formats, les quantités et les informations de votre campagne avant de vérifier votre adresse e-mail.'}
             />
 
             {selectedLines.length === 0 ? (
@@ -1083,18 +1163,24 @@ export function VisitorCampaignPage() {
                 onClick={() => setStep(4)}
                 className="h-11 rounded-lg bg-[#0055B8] px-5 text-sm font-bold text-white transition hover:bg-[#00338D]"
               >
-                Vérifier mon adresse e-mail
+                {isClientPortal ? 'Continuer vers la transmission' : 'Vérifier mon adresse e-mail'}
               </button>
             </div>
           </section>
         )}
 
-        {step === 5 && emailStage === 'campaign' && (
+        {step === totalSteps && emailStage === 'campaign' && (
           <form onSubmit={submitRequest} className="surface-card mt-6 p-5 sm:p-7">
-            <SectionHeading number="05" title="Transmettez votre demande" description="Vérifiez les coordonnées et le récapitulatif, puis transmettez votre brief à l’équipe GTV." />
+            <SectionHeading
+              number={String(totalSteps).padStart(2, '0')}
+              title="Transmettez votre demande"
+              description={isClientPortal
+                ? 'Vérifiez le récapitulatif et transmettez votre demande à l’équipe GTV.'
+                : 'Vérifiez les coordonnées et le récapitulatif, puis transmettez votre brief à l’équipe GTV.'}
+            />
             <div className="mt-6 grid gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
               <div>
-                <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Adresse e-mail vérifiée</p>
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">{isClientPortal ? 'Adresse du compte client' : 'Adresse e-mail vérifiée'}</p>
                 <p className="mt-1 break-all text-sm font-semibold text-slate-800">{contact.email}</p>
               </div>
               <div>
@@ -1111,14 +1197,16 @@ export function VisitorCampaignPage() {
               </div>
             </div>
 
-            {!existingClient && (
+            {!isClientPortal && !existingClient && (
               <button type="button" onClick={() => { setEmailStage('personal'); setStep(4); }} className="mt-3 text-xs font-semibold text-[#0055B8] hover:underline">
                 Modifier mes informations personnelles
               </button>
             )}
-            <button type="button" onClick={changeEmail} className="ml-4 mt-3 text-xs font-semibold text-[#0055B8] hover:underline">
-              Utiliser une autre adresse e-mail
-            </button>
+            {!isClientPortal && (
+              <button type="button" onClick={changeEmail} className="ml-4 mt-3 text-xs font-semibold text-[#0055B8] hover:underline">
+                Utiliser une autre adresse e-mail
+              </button>
+            )}
 
             <Field label="Précisions sur votre besoin" optional>
               <textarea
@@ -1131,15 +1219,17 @@ export function VisitorCampaignPage() {
               />
             </Field>
 
-            <label className="mt-5 flex cursor-pointer items-start gap-3 text-xs leading-5 text-slate-500">
-              <input
-                type="checkbox"
-                checked={contact.consentMarketing}
-                onChange={(event) => setContact({ ...contact, consentMarketing: event.target.checked })}
-                className="mt-0.5 h-4 w-4 accent-[#0055B8]"
-              />
-              <span>J’accepte de recevoir des informations et actualités commerciales de Gabon Télévisions. Cette autorisation est facultative.</span>
-            </label>
+            {!isClientPortal && (
+              <label className="mt-5 flex cursor-pointer items-start gap-3 text-xs leading-5 text-slate-500">
+                <input
+                  type="checkbox"
+                  checked={contact.consentMarketing}
+                  onChange={(event) => setContact({ ...contact, consentMarketing: event.target.checked })}
+                  className="mt-0.5 h-4 w-4 accent-[#0055B8]"
+                />
+                <span>J’accepte de recevoir des informations et actualités commerciales de Gabon Télévisions. Cette autorisation est facultative.</span>
+              </label>
+            )}
 
             <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-4">
               <div className="flex items-center justify-between gap-3 text-sm">
@@ -1158,10 +1248,14 @@ export function VisitorCampaignPage() {
             </div>
 
             <div className="mt-7 flex flex-col-reverse justify-between gap-3 sm:flex-row">
-              <button type="button" onClick={() => setStep(4)} className="h-11 rounded-lg border border-slate-200 px-5 text-sm font-semibold text-slate-600 hover:bg-slate-50">
-                Retour à la vérification e-mail
+              <button type="button" onClick={() => setStep(isClientPortal ? 3 : 4)} className="h-11 rounded-lg border border-slate-200 px-5 text-sm font-semibold text-slate-600 hover:bg-slate-50">
+                {isClientPortal ? 'Retour au récapitulatif' : 'Retour à la vérification e-mail'}
               </button>
-              <button type="submit" disabled={submitting} className="h-11 rounded-lg bg-[#0055B8] px-5 text-sm font-bold text-white transition hover:bg-[#00338D] disabled:cursor-wait disabled:opacity-60">
+              <button
+                type="submit"
+                disabled={submitting || (isClientPortal && clientPortalSessionStatus !== 'valid')}
+                className="h-11 rounded-lg bg-[#0055B8] px-5 text-sm font-bold text-white transition hover:bg-[#00338D] disabled:cursor-wait disabled:opacity-60"
+              >
                 {submitting ? 'Transmission en cours…' : 'Transmettre ma demande'}
               </button>
             </div>

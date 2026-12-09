@@ -128,7 +128,13 @@ export class QuoteWorkflowController {
 
   listConversations = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      res.json({ success: true, data: await this.repository.listConversations(req.user!.id) });
+      res.json({
+        success: true,
+        data: await this.repository.listConversations(
+          req.user!.id,
+          req.user!.role !== 'COMMERCIAL'
+        ),
+      });
     } catch (error) { next(error); }
   };
 

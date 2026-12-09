@@ -1,7 +1,10 @@
 import { NextFunction, Request, Response } from 'express';
 import { AdminClientController } from './AdminClientController';
 
-function createHarness(repositoryOverrides: Record<string, unknown> = {}) {
+function createHarness(
+  repositoryOverrides: Record<string, unknown> = {},
+  portalAccessOverrides: Record<string, unknown> = {}
+) {
   const repository = {
     findAll: jest.fn(),
     create: jest.fn(),
@@ -9,10 +12,16 @@ function createHarness(repositoryOverrides: Record<string, unknown> = {}) {
     setActive: jest.fn(),
     ...repositoryOverrides,
   };
-  const controller = new AdminClientController(repository as never);
+  const portalAccess = {
+    createInvitation: jest.fn(),
+    sendInvitation: jest.fn(),
+    invitationUrl: jest.fn().mockReturnValue('https://gtv.example/espace-client?activation=token'),
+    ...portalAccessOverrides,
+  };
+  const controller = new AdminClientController(repository as never, portalAccess as never);
   const response = { status: jest.fn().mockReturnThis(), json: jest.fn() };
   const next = jest.fn();
-  return { controller, repository, response, next };
+  return { controller, repository, portalAccess, response, next };
 }
 
 describe('AdminClientController', () => {
@@ -91,5 +100,65 @@ describe('AdminClientController', () => {
     expect(repository.create).not.toHaveBeenCalled();
     expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 400 }));
     expect(response.json).not.toHaveBeenCalled();
+  });
+
+  test('creates and sends a portal invitation for an active client', async () => {
+    const clientId = '10000000-0000-4000-8000-000000000001';
+    const invitation = {
+      token: 'A'.repeat(43),
+      email: 'aicha@gabon-telecom.ga',
+      companyName: 'Gabon Telecom',
+      purpose: 'ACTIVATION',
+      expiresAt: '2026-01-08T00:00:00.000Z',
+    };
+    const { controller, repository, portalAccess, response, next } = createHarness({
+      findById: jest.fn().mockResolvedValue({
+        id: clientId, name: 'Gabon Telecom', email: 'aicha@gabon-telecom.ga', isActive: true,
+      }),
+    }, {
+      createInvitation: jest.fn().mockResolvedValue(invitation),
+      sendInvitation: jest.fn().mockResolvedValue(true),
+    });
+
+    await controller.invite(
+      { params: { id: clientId }, user: { id: '20000000-0000-4000-8000-000000000001' } } as unknown as Request,
+      response as unknown as Response,
+      next as NextFunction
+    );
+
+    expect(portalAccess.createInvitation).toHaveBeenCalledWith(
+      'aicha@gabon-telecom.ga', 'ACTIVATION', '20000000-0000-4000-8000-000000000001'
+    );
+    expect(portalAccess.sendInvitation).toHaveBeenCalledWith(invitation);
+    expect(response.status).toHaveBeenCalledWith(201);
+    expect(response.json).toHaveBeenCalledWith({
+      success: true,
+      data: {
+        email: 'aicha@gabon-telecom.ga',
+        expiresAt: '2026-01-08T00:00:00.000Z',
+        invitationUrl: 'https://gtv.example/espace-client?activation=token',
+        emailSent: true,
+      },
+    });
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  test('refuses a portal invitation for an inactive client', async () => {
+    const clientId = '10000000-0000-4000-8000-000000000001';
+    const { controller, portalAccess, response, next } = createHarness({
+      findById: jest.fn().mockResolvedValue({
+        id: clientId, name: 'Gabon Telecom', email: 'aicha@gabon-telecom.ga', isActive: false,
+      }),
+    });
+
+    await controller.invite(
+      { params: { id: clientId } } as unknown as Request,
+      response as unknown as Response,
+      next as NextFunction
+    );
+
+    expect(portalAccess.createInvitation).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 409 }));
+    expect(response.status).not.toHaveBeenCalled();
   });
 });

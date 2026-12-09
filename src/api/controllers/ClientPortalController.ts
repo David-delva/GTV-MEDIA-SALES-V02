@@ -1,6 +1,6 @@
 import { Request,Response,NextFunction } from 'express';
 import { Pool } from 'pg';
-import { createHash,randomBytes,randomInt,randomUUID } from 'node:crypto';
+import { createHash,randomInt,randomUUID } from 'node:crypto';
 import bcrypt from 'bcrypt';
 import { Errors,AppError } from '../errors/AppError';
 import { sendVerificationCode } from '../../utils/smtpMailer';
@@ -8,8 +8,23 @@ import { QuoteWorkflowRepository } from '../repositories/QuoteWorkflowRepository
 import { buildQuotePdf } from '../../utils/quotePdf';
 import { SalesDocumentRepository } from '../repositories/SalesDocumentRepository';
 import { buildSalesDocumentPdf } from '../../utils/salesDocumentPdf';
+import { SalesWorkspaceRepository } from '../repositories/SalesWorkspaceRepository';
+import { DirectMessageRepository } from '../repositories/DirectMessageRepository';
+import {
+  ClientPortalSalesRepository,
+  PortalDocumentType,
+  PortalQuoteDecision,
+} from '../repositories/ClientPortalSalesRepository';
+import {
+  buildSalesWorkspacePdfFromDocument,
+  salesWorkspacePdfFileName,
+} from '../services/SalesWorkspacePdfService';
 import { CampaignController } from './CampaignController';
 import { NotificationService } from '../services/NotificationService';
+import {
+  ClientPortalAccessService,
+  PortalInvitationPurpose,
+} from '../services/ClientPortalAccessService';
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const REFERENCE=/^GTV-\d{4}-[A-Z0-9_-]{8}$/i;
@@ -19,11 +34,19 @@ export class ClientPortalController{
   private quotes:QuoteWorkflowRepository;
   private campaigns:CampaignController;
   private documents:SalesDocumentRepository;
+  private portalSales:ClientPortalSalesRepository;
+  private workspace:SalesWorkspaceRepository;
+  private directMessages:DirectMessageRepository;
+  private access:ClientPortalAccessService;
   constructor(private readonly db:Pool){
     this.notifications=new NotificationService(db);
     this.quotes=new QuoteWorkflowRepository(db);
     this.campaigns=new CampaignController(db);
     this.documents=new SalesDocumentRepository(db);
+    this.portalSales=new ClientPortalSalesRepository(db);
+    this.workspace=new SalesWorkspaceRepository(db);
+    this.directMessages=new DirectMessageRepository(db);
+    this.access=new ClientPortalAccessService(db);
   }
 
   startAuth=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
@@ -34,9 +57,7 @@ export class ClientPortalController{
       const challengeId=randomUUID();
       const code=randomInt(100000,1000000).toString();
       const codeHash=createHash('sha256').update(`${challengeId}:${code}`).digest('hex');
-      const {rows}=await this.db.query(
-        `SELECT 1 FROM contact c JOIN advertiser a ON a.id=c.advertiser_id
-         WHERE lower(c.email)=$1 AND c.deleted_at IS NULL AND a.deleted_at IS NULL LIMIT 1`,[email]);
+      const hasAccess=await this.access.hasPortalAccess(email);
       const recentAttempts = await this.db.query(
         `SELECT COUNT(*)::int AS count FROM client_portal_otp
          WHERE lower(email)=lower($1) AND created_at>NOW()-INTERVAL '10 minutes'`, [email]
@@ -47,14 +68,22 @@ export class ClientPortalController{
          VALUES($1,$2,$3,NOW()+INTERVAL '10 minutes',CASE WHEN $4 THEN NULL ELSE NOW() END)`,
         [challengeId,email,codeHash,canSend]
       );
-      if(rows[0] && canSend){
-        try{await sendVerificationCode(email,code);}
-        catch(error){
+      let emailSent=false;
+      if(hasAccess && canSend){
+        try{
+          await sendVerificationCode(email,code);
+          emailSent=true;
+        }catch(error){
+          console.error('[PORTAL_OTP_EMAIL_FAILED]',error);
           await this.db.query('UPDATE client_portal_otp SET consumed_at=NOW() WHERE id=$1',[challengeId]);
-          return next(new AppError('PORTAL_EMAIL_UNAVAILABLE','Le service e-mail est momentanément indisponible.',503));
         }
       }
-      res.status(202).json({success:true,data:{challengeId,message:'Si cette adresse est associée à un annonceur, un code lui a été envoyé.'}});
+      const debugCode=process.env.PORTAL_AUTH_DEBUG==='true'&&hasAccess&&emailSent?code:undefined;
+      res.status(202).json({success:true,data:{
+        challengeId,
+        message:'Si cette adresse est associée à un annonceur, un code lui a été envoyé.',
+        ...(debugCode?{devCode:debugCode}:{}),
+      }});
     }catch(error){next(error);}
   };
 
@@ -75,20 +104,17 @@ export class ClientPortalController{
         await client.query('COMMIT');
         return next(Errors.validation({field:'code',message:'Code incorrect ou expiré. Vérifiez votre saisie ou demandez un nouveau code.'}));
       }
-      const contacts=await client.query(
-        `SELECT c.id FROM contact c JOIN advertiser a ON a.id=c.advertiser_id
-         WHERE lower(c.email)=$1 AND c.deleted_at IS NULL AND a.deleted_at IS NULL LIMIT 1`,[rows[0].email]);
-      if(!contacts.rows[0]){await client.query('ROLLBACK');return next(Errors.validation({field:'code',message:'Aucun espace annonceur associé à cette adresse.'}));}
+      const identity=await this.access.findPortalIdentity(String(rows[0].email),client);
+      if(!identity||(identity.clientId&&!identity.clientActive)){
+        await client.query('ROLLBACK');
+        return next(Errors.validation({field:'code',message:'Aucun espace annonceur actif n’est associé à cette adresse.'}));
+      }
       await client.query('UPDATE client_portal_otp SET consumed_at=NOW() WHERE id=$1',[challengeId]);
-      const token=randomBytes(32).toString('base64url');
-      const tokenHash=createHash('sha256').update(token).digest('hex');
-      await client.query(
-        `INSERT INTO client_portal_session(token_hash,email,expires_at)
-         VALUES($1,$2,NOW()+INTERVAL '30 days')`,[tokenHash,rows[0].email]);
+      const session=await this.access.issueSession(identity.email,'OTP',client);
       await client.query('DELETE FROM client_portal_login_attempt WHERE attempt_key=$1',
-        [createHash('sha256').update(String(rows[0].email).toLowerCase()).digest('hex')]);
+        [createHash('sha256').update(identity.email.toLowerCase()).digest('hex')]);
       await client.query('COMMIT');
-      res.json({success:true,data:{token,email:String(rows[0].email),expiresInDays:30}});
+      res.json({success:true,data:session});
     }catch(error){await client.query('ROLLBACK').catch(()=>undefined);next(error);}
     finally{client.release();}
   };
@@ -104,11 +130,12 @@ export class ClientPortalController{
         `SELECT 1 FROM client_portal_login_attempt
          WHERE attempt_key=$1 AND expires_at>NOW() AND attempt_count>=5`,[attemptKey]);
       if(blocked.rows[0])return next(new AppError('CLIENT_PORTAL_LOGIN_LIMIT','Trop de tentatives. Réessayez dans 15 minutes.',429));
-      const {rows}=await this.db.query(
+      const hasAccess=await this.access.hasPortalAccess(email);
+      const {rows}=hasAccess?await this.db.query(
         `SELECT p.password_hash FROM client_portal_credential p
-         JOIN contact c ON lower(c.email)=p.email
+         JOIN contact c ON lower(c.email)=lower(p.email)
          JOIN advertiser a ON a.id=c.advertiser_id
-         WHERE p.email=$1 AND c.deleted_at IS NULL AND a.deleted_at IS NULL LIMIT 1`,[email]);
+         WHERE lower(p.email)=$1 AND c.deleted_at IS NULL AND a.deleted_at IS NULL LIMIT 1`,[email]):{rows:[]};
       const valid=await bcrypt.compare(password,rows[0]?.password_hash??'$2b$10$invalidhashtopreventtimingattack');
       if(!rows[0]||!valid){
         await this.db.query(
@@ -121,12 +148,8 @@ export class ClientPortalController{
         return next(new AppError('CLIENT_PORTAL_LOGIN_INVALID','Adresse e-mail ou mot de passe incorrect.',401));
       }
       await this.db.query('DELETE FROM client_portal_login_attempt WHERE attempt_key=$1',[attemptKey]);
-      const token=randomBytes(32).toString('base64url');
-      const tokenHash=createHash('sha256').update(token).digest('hex');
-      await this.db.query(
-        `INSERT INTO client_portal_session(token_hash,email,expires_at,auth_method)
-         VALUES($1,$2,NOW()+INTERVAL '30 days','PASSWORD')`,[tokenHash,email]);
-      res.json({success:true,data:{token,email,expiresInDays:30}});
+      const session=await this.access.issueSession(email,'PASSWORD');
+      res.json({success:true,data:session});
     }catch(error){next(error);}
   };
 
@@ -137,7 +160,7 @@ export class ClientPortalController{
       if(newPassword.length<12||Buffer.byteLength(newPassword,'utf8')>72)
         return next(Errors.validation({field:'newPassword',message:'Le mot de passe doit contenir au moins 12 caractères et 72 octets maximum.'}));
       const email=String(req.clientPortalEmail??'').toLowerCase();
-      const {rows}=await this.db.query('SELECT password_hash FROM client_portal_credential WHERE email=$1',[email]);
+      const {rows}=await this.db.query('SELECT password_hash FROM client_portal_credential WHERE lower(email)=$1 ORDER BY updated_at DESC LIMIT 1',[email]);
       if(rows[0]&&req.clientPortalAuthMethod==='PASSWORD'&&
         (!currentPassword||!await bcrypt.compare(currentPassword,String(rows[0].password_hash))))
         return next(new AppError('CLIENT_PORTAL_CURRENT_PASSWORD_INVALID','Le mot de passe actuel est incorrect.',400));
@@ -148,11 +171,7 @@ export class ClientPortalController{
       let transactionStarted=false;
       try{
         await client.query('BEGIN');transactionStarted=true;
-        await client.query(
-          `INSERT INTO client_portal_credential(email,password_hash,updated_at)
-           VALUES($1,$2,NOW())
-           ON CONFLICT(email) DO UPDATE SET password_hash=EXCLUDED.password_hash,updated_at=NOW()`,
-          [email,passwordHash]);
+        await this.access.savePassword(email,passwordHash,client);
         await client.query(
           `UPDATE client_portal_session SET revoked_at=NOW()
            WHERE lower(email)=lower($1) AND token_hash<>$2 AND revoked_at IS NULL`,[email,tokenHash]);
@@ -163,6 +182,44 @@ export class ClientPortalController{
       }finally{client.release();}
       res.json({success:true,data:{updated:true}});
     }catch(error){next(error);}
+  };
+
+  requestPasswordReset=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
+    try{
+      const email=typeof req.body?.email==='string'?req.body.email.trim().toLowerCase():'';
+      if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>150)
+        return next(Errors.validation({field:'email'}));
+      const result=await this.access.requestPasswordReset(email);
+      const debugToken=process.env.PORTAL_AUTH_DEBUG==='true'&&result.invitation
+        ?result.invitation.token:undefined;
+      res.status(202).json({success:true,data:{
+        message:'Si cette adresse est associée à un espace annonceur actif, un lien de réinitialisation lui a été envoyé.',
+        ...(debugToken?{devToken:debugToken}:{}),
+      }});
+    }catch(error){next(error);}
+  };
+
+  private consumePortalLink=async(
+    req:Request,res:Response,next:NextFunction,purpose:PortalInvitationPurpose
+  ):Promise<void>=>{
+    try{
+      const token=typeof req.body?.token==='string'?req.body.token.trim():'';
+      const password=typeof req.body?.password==='string'?req.body.password:'';
+      if(!token||token.length>80)
+        return next(Errors.validation({field:'token'}));
+      if(password.length<12||Buffer.byteLength(password,'utf8')>72)
+        return next(Errors.validation({field:'password',message:'Le mot de passe doit contenir au moins 12 caractères et 72 octets maximum.'}));
+      const session=await this.access.consumeInvitation(token,purpose,password);
+      res.json({success:true,data:session});
+    }catch(error){next(error);}
+  };
+
+  activateAccount=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
+    await this.consumePortalLink(req,res,next,'ACTIVATION');
+  };
+
+  resetPassword=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
+    await this.consumePortalLink(req,res,next,'RESET');
   };
 
   logout=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
@@ -185,11 +242,11 @@ export class ClientPortalController{
       const {rows}=await this.db.query(
         `SELECT c.full_name,c.email,c.phone,a.company_name,a.city,a.country
          FROM contact c JOIN advertiser a ON a.id=c.advertiser_id
-         WHERE lower(c.email)=lower($1) AND c.advertiser_id=qr.advertiser_id
-          AND c.deleted_at IS NULL AND a.deleted_at IS NULL
+         WHERE lower(c.email)=lower($1)
+           AND c.deleted_at IS NULL AND a.deleted_at IS NULL
          ORDER BY a.company_name`,[req.clientPortalEmail]);
       if(!rows.length)return next(Errors.notFound('client_portal',String(req.clientPortalEmail)));
-         const credential=await this.db.query('SELECT 1 FROM client_portal_credential WHERE email=lower($1)',[req.clientPortalEmail]);
+         const credential=await this.db.query('SELECT 1 FROM client_portal_credential WHERE lower(email)=$1',[req.clientPortalEmail]);
          res.json({success:true,data:{email:req.clientPortalEmail,contacts:rows,
            passwordConfigured:Boolean(credential.rows[0]),authMethod:req.clientPortalAuthMethod??'OTP'}});
     }catch(error){next(error);}
@@ -304,14 +361,25 @@ export class ClientPortalController{
   notificationsList=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
     try{
       const {rows}=await this.db.query(
-        `SELECT m.id,m.body,m.created_at,qr.reference
-         FROM message m JOIN quote_request qr ON qr.id=m.quote_request_id
-         JOIN contact c ON c.id=qr.contact_id JOIN advertiser a ON a.id=qr.advertiser_id
-         WHERE lower(c.email)=lower($1) AND c.advertiser_id=qr.advertiser_id
-           AND c.deleted_at IS NULL AND a.deleted_at IS NULL
-           AND qr.deleted_at IS NULL AND m.is_internal=FALSE
-           AND m.author_type='SALES' AND m.read_at IS NULL
-         ORDER BY m.created_at DESC LIMIT 50`,[req.clientPortalEmail]);
+        `SELECT * FROM (
+           SELECT m.id,m.body,m.created_at,qr.reference::text AS reference
+           FROM message m JOIN quote_request qr ON qr.id=m.quote_request_id
+           JOIN contact c ON c.id=qr.contact_id JOIN advertiser a ON a.id=qr.advertiser_id
+           WHERE lower(c.email)=lower($1) AND c.advertiser_id=qr.advertiser_id
+             AND c.deleted_at IS NULL AND a.deleted_at IS NULL
+             AND qr.deleted_at IS NULL AND m.is_internal=FALSE
+             AND m.author_type='SALES' AND m.read_at IS NULL
+           UNION ALL
+           SELECT m.id,m.body,m.created_at,'DIRECT'::text AS reference
+           FROM client_direct_message m
+           WHERE m.author_type='SALES' AND m.read_at IS NULL
+             AND EXISTS (
+               SELECT 1 FROM contact c JOIN advertiser a ON a.id=c.advertiser_id
+               WHERE c.advertiser_id=m.advertiser_id AND lower(c.email)=lower($1)
+                 AND c.deleted_at IS NULL AND a.deleted_at IS NULL
+             )
+         ) notifications
+         ORDER BY created_at DESC LIMIT 50`,[req.clientPortalEmail]);
       res.json({success:true,data:rows.map((row)=>({
         id:String(row.id),title:'Nouveau message de GTV Media Sales',body:String(row.body),
         created_at:new Date(row.created_at).toISOString(),read_at:null,reference:String(row.reference),
@@ -393,6 +461,55 @@ export class ClientPortalController{
     }catch(error){next(error);}
   };
 
+  /**
+   * Conversation directe du portail : un seul fil par annonceur, sans lien
+   * avec une demande de devis. Le client peut donc écrire librement.
+   */
+  directMessagesList=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
+    try{
+      const identity=await this.access.findPortalIdentity(req.clientPortalEmail!);
+      if(!identity)return next(Errors.notFound('advertiser',req.clientPortalEmail!));
+      res.json({success:true,data:await this.directMessages.listMessages(identity.advertiserId)});
+    }catch(error){next(error);}
+  };
+
+  sendDirectMessage=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
+    try{
+      const body=typeof req.body?.body==='string'?req.body.body.trim():'';
+      if(!body||body.length>4000)return next(Errors.validation({field:'message',maxLength:4000}));
+      const identity=await this.access.findPortalIdentity(req.clientPortalEmail!);
+      if(!identity)return next(Errors.notFound('advertiser',req.clientPortalEmail!));
+      const message=await this.directMessages.addMessage(identity.advertiserId,'CLIENT',null,body);
+      if(!message)return next(Errors.notFound('advertiser',identity.advertiserId));
+      try{
+        const assigned=await this.directMessages.findAssignedCommercial(identity.advertiserId);
+        if(assigned){
+          await this.notifications.notifyUser(
+            assigned.userId,'DIRECT_CLIENT_MESSAGE','Nouveau message client',
+            `${identity.companyName} vous a envoyé un message direct.`,assigned.email,
+            `direct-client-message:${message.id}`,{reference:identity.advertiserId});
+        }else{
+          await this.notifications.notifyActiveCommercials(
+            'DIRECT_CLIENT_MESSAGE','Nouveau message client',
+            `${identity.companyName} vous a envoyé un message direct.`,
+            `direct-client-message:${message.id}`,identity.advertiserId);
+        }
+      }catch(notificationError){
+        console.error('[DIRECT_CLIENT_MESSAGE_NOTIFICATION_FAILED]',notificationError);
+      }
+      res.status(201).json({success:true,data:message});
+    }catch(error){next(error);}
+  };
+
+  markDirectMessagesRead=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
+    try{
+      const identity=await this.access.findPortalIdentity(req.clientPortalEmail!);
+      if(!identity)return next(Errors.notFound('advertiser',req.clientPortalEmail!));
+      const count=await this.directMessages.markSalesMessagesRead(identity.advertiserId);
+      res.json({success:true,data:{read:true,count}});
+    }catch(error){next(error);}
+  };
+
   quotePdf=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
     try{
       const id=req.params.id;
@@ -447,6 +564,85 @@ export class ClientPortalController{
          WHERE ca.id=$1 AND lower(c.email)=lower($2)`,[id,req.clientPortalEmail]);
       if(!rows[0])return next(Errors.notFound('campaign',id));
       await this.campaigns.reportPdf(req,res,next);
+    }catch(error){next(error);}
+  };
+
+  // ── Portail : documents commerciaux du module Ventes et historique ──────────
+
+  salesSummary=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
+    try{
+      const data=await this.portalSales.summary(String(req.clientPortalEmail??''));
+      res.json({success:true,data});
+    }catch(error){next(error);}
+  };
+
+  salesDocumentsList=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
+    try{
+      const rawType=typeof req.query.type==='string'?req.query.type.toUpperCase():'';
+      const allowed:PortalDocumentType[]=['DEVIS','BON_COMMANDE','FACTURE','AVOIR'];
+      if(rawType&&!allowed.includes(rawType as PortalDocumentType))
+        return next(Errors.validation({field:'type'}));
+      const data=await this.portalSales.listDocuments(
+        String(req.clientPortalEmail??''),
+        rawType?rawType as PortalDocumentType:null
+      );
+      res.json({success:true,data});
+    }catch(error){next(error);}
+  };
+
+  salesDocumentDetail=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
+    try{
+      const id=req.params.id;
+      if(!UUID.test(id))return next(Errors.validation({field:'id'}));
+      const data=await this.portalSales.detail(String(req.clientPortalEmail??''),id);
+      if(!data)return next(Errors.notFound('sales_document',id));
+      res.json({success:true,data});
+    }catch(error){next(error);}
+  };
+
+  salesQuoteDecision=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
+    try{
+      const id=req.params.id;
+      if(!UUID.test(id))return next(Errors.validation({field:'id'}));
+      const decision=req.body?.decision;
+      if(decision!=='ACCEPTE'&&decision!=='REFUSE')
+        return next(Errors.validation({field:'decision',message:'Réponse attendue : ACCEPTE ou REFUSE.'}));
+      const reason=typeof req.body?.reason==='string'?req.body.reason.trim():'';
+      if(reason.length>1000)return next(Errors.validation({field:'reason'}));
+      const result=await this.portalSales.decideQuote(
+        String(req.clientPortalEmail??''),id,decision as PortalQuoteDecision,reason||null
+      );
+      if(!result)return next(Errors.notFound('sales_document',id));
+      try{
+        await this.notifications.notifyActiveCommercialTeam(
+          'CLIENT_QUOTE_DECISION',
+          result.status==='ACCEPTE'?'Devis accepté par le client':'Devis refusé par le client',
+          `Le client a ${result.status==='ACCEPTE'?'accepté':'refusé'} le devis ${result.number??'sans numéro'} depuis son espace client.`,
+          `sales-quote-decision:${result.id}`
+        );
+      }catch(notificationError){
+        console.error('[SALES_QUOTE_DECISION_NOTIFICATION_FAILED]',notificationError);
+      }
+      res.json({success:true,data:result});
+    }catch(error){next(error);}
+  };
+
+  salesDocumentPdf=async(req:Request,res:Response,next:NextFunction):Promise<void>=>{
+    try{
+      const id=req.params.id;
+      if(!UUID.test(id))return next(Errors.validation({field:'id'}));
+      const visible=await this.portalSales.findVisibleDocument(String(req.clientPortalEmail??''),id);
+      if(!visible||visible.source!=='SALES')return next(Errors.notFound('sales_document',id));
+      const [document,settings]=await Promise.all([
+        this.workspace.getDocument(id),
+        this.workspace.getSettings(),
+      ]);
+      if(!document)return next(Errors.notFound('sales_document',id));
+      const pdf=buildSalesWorkspacePdfFromDocument(document,settings);
+      res.setHeader('Content-Type','application/pdf');
+      res.setHeader('Content-Disposition',`attachment; filename="${salesWorkspacePdfFileName(document)}"`);
+      res.setHeader('Content-Length',String(pdf.length));
+      res.end(pdf);
     }catch(error){next(error);}
   };
 }

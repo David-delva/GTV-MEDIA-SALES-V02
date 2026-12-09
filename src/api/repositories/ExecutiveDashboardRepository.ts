@@ -11,17 +11,44 @@ export class ExecutiveDashboardRepository {
   async getOverview(period: DashboardPeriod) {
     const params = [period.from, period.to];
     const latestQuotes = `
-      SELECT DISTINCT ON (q.quote_request_id)
-             q.quote_request_id, q.status, q.total_ht,
-             COALESCE(q.client_decision_at, q.sent_at, qr.submitted_at) AS event_at,
-             qr.advertiser_id, qr.assigned_to, qr.reference,
-             a.company_name, COALESCE(u.name, 'Non affecté') AS commercial_name
-      FROM quote q
-      JOIN quote_request qr ON qr.id = q.quote_request_id
-      JOIN advertiser a ON a.id = qr.advertiser_id
-      LEFT JOIN "user" u ON u.id = qr.assigned_to
-      WHERE qr.deleted_at IS NULL
-      ORDER BY q.quote_request_id, q.version DESC
+      SELECT quote_key, status, total_ht, event_at, advertiser_id, assigned_to, reference, company_name, commercial_name
+      FROM (
+        SELECT DISTINCT ON (q.quote_request_id)
+               q.quote_request_id::text AS quote_key,
+               q.status::text AS status,
+               q.total_ht,
+               COALESCE(q.client_decision_at, q.sent_at, qr.submitted_at) AS event_at,
+               qr.advertiser_id, qr.assigned_to, qr.reference,
+               a.company_name, COALESCE(u.name, 'Non affecté') AS commercial_name
+        FROM quote q
+        JOIN quote_request qr ON qr.id = q.quote_request_id
+        JOIN advertiser a ON a.id = qr.advertiser_id
+        LEFT JOIN "user" u ON u.id = qr.assigned_to
+        WHERE qr.deleted_at IS NULL
+        ORDER BY q.quote_request_id, q.version DESC
+      ) legacy_quotes
+      UNION ALL
+      SELECT
+        d.id::text AS quote_key,
+        CASE d.status
+          WHEN 'ACCEPTE' THEN 'ACCEPTED'
+          WHEN 'REFUSE' THEN 'REFUSED'
+          WHEN 'ENVOYE' THEN 'SENT'
+          ELSE 'DRAFT'
+        END AS status,
+        d.total_ht,
+        COALESCE(d.validated_at, d.document_date::timestamptz, d.created_at) AS event_at,
+        d.advertiser_id,
+        d.created_by AS assigned_to,
+        COALESCE(d.number, 'BROUILLON') AS reference,
+        a.company_name,
+        COALESCE(u.name, 'Non affecté') AS commercial_name
+      FROM sales_document d
+      JOIN advertiser a ON a.id = d.advertiser_id AND a.deleted_at IS NULL
+      LEFT JOIN "user" u ON u.id = d.created_by
+      WHERE d.document_type = 'DEVIS'
+        AND d.status <> 'ANNULE'
+        AND d.source_quote_id IS NULL
     `;
 
     const [

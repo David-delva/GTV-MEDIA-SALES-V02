@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { nanoid } from 'nanoid';
+import { customAlphabet } from 'nanoid';
 import { Pool, PoolClient } from 'pg';
 import { AppError } from '../errors/AppError';
 
@@ -34,7 +34,7 @@ export interface VisitorSelection {
 
 export interface VisitorSubmission {
   rateCardId: string | null;
-  emailVerification: { challengeId: string; token: string };
+  emailVerification?: { challengeId: string; token: string };
   brief: VisitorBrief;
   contact: VisitorContact;
   selections: VisitorSelection[];
@@ -62,6 +62,7 @@ export class PublicVisitorRepository {
       this.db.query(
         `SELECT rcl.rate_card_id, card.name AS rate_card_name,
                 rcl.format_id, f.label AS format_label, f.category,
+                f.image_mime_type IS NOT NULL AS has_image,
                 f.duration_sec, rcl.daypart, rcl.channel, rcl.gross_price,
                 rcl.discount_max_pct, rcl.currency
          FROM rate_card_line rcl
@@ -100,6 +101,7 @@ export class PublicVisitorRepository {
         formatId: row.format_id as string,
         formatLabel: row.format_label as string,
         category: row.category as string,
+        hasImage: row.has_image as boolean,
         durationSec: row.duration_sec === null ? null : Number(row.duration_sec),
         daypart: row.daypart as string,
         channel: row.channel as string,
@@ -279,11 +281,11 @@ export class PublicVisitorRepository {
     }
   }
 
-  async submit(submission: VisitorSubmission): Promise<{ reference: string; token: string }> {
+  async submit(submission: VisitorSubmission, authenticatedClientEmail?: string): Promise<{ reference: string; token: string }> {
     const client = await this.db.connect();
     const rawToken = randomBytes(32).toString('base64url');
     const tokenHash = createHash('sha256').update(rawToken).digest('hex');
-    const reference = `GTV-${new Date().getFullYear()}-${nanoid(8).toUpperCase()}`;
+    const reference = `GTV-${new Date().getFullYear()}-${customAlphabet('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', 8)()}`;
 
     try {
       await client.query('BEGIN');
@@ -331,43 +333,66 @@ export class PublicVisitorRepository {
 
       const selectedRateCardIds = [...new Set(snapshotLines.map((line) => line.rateCardId as string))];
       const activeRateCardId = selectedRateCardIds.length === 1 ? selectedRateCardIds[0] : null;
-      const tokenHashForVerification = createHash('sha256')
-        .update(submission.emailVerification.token)
-        .digest('hex');
-      const verifiedChallenge = await client.query(
-        `SELECT id
-         FROM visitor_email_challenge
-         WHERE id = $1
-           AND email = $2
-           AND verified_token_hash = $3
-           AND verified_at IS NOT NULL
-           AND consumed_at IS NULL
-           AND expires_at > NOW()
-         FOR UPDATE`,
-        [submission.emailVerification.challengeId, submission.contact.email.toLowerCase(), tokenHashForVerification]
-      );
-      if (!verifiedChallenge.rows[0]) {
-        throw new AppError('EMAIL_VERIFICATION_REQUIRED', 'Vérifiez votre adresse e-mail avant de transmettre le devis.', 400);
+      const portalEmail = authenticatedClientEmail?.trim().toLowerCase() || null;
+      if (!portalEmail) {
+        if (!submission.emailVerification) {
+          throw new AppError('EMAIL_VERIFICATION_REQUIRED', 'Vérifiez votre adresse e-mail avant de transmettre le devis.', 400);
+        }
+        const tokenHashForVerification = createHash('sha256')
+          .update(submission.emailVerification.token)
+          .digest('hex');
+        const verifiedChallenge = await client.query(
+          `SELECT id
+           FROM visitor_email_challenge
+           WHERE id = $1
+             AND email = $2
+             AND verified_token_hash = $3
+             AND verified_at IS NOT NULL
+             AND consumed_at IS NULL
+             AND expires_at > NOW()
+           FOR UPDATE`,
+          [submission.emailVerification.challengeId, submission.contact.email.toLowerCase(), tokenHashForVerification]
+        );
+        if (!verifiedChallenge.rows[0]) {
+          throw new AppError('EMAIL_VERIFICATION_REQUIRED', 'Vérifiez votre adresse e-mail avant de transmettre le devis.', 400);
+        }
       }
 
       await client.query(
         'SELECT pg_advisory_xact_lock(hashtext($1))',
-        [`visitor-profile:${submission.contact.email.toLowerCase()}`]
+        [`visitor-profile:${portalEmail ?? submission.contact.email.toLowerCase()}`]
       );
-      const existingContact = await client.query(
-        `SELECT c.id AS contact_id, c.advertiser_id, a.company_name, c.full_name,
-                c.email, c.phone, a.city
-         FROM contact c
-         JOIN advertiser a ON a.id = c.advertiser_id
-         WHERE lower(c.email) = $1
-           AND c.is_visitor_profile = TRUE
-           AND c.deleted_at IS NULL
-           AND a.deleted_at IS NULL
-         ORDER BY c.created_at DESC
-         LIMIT 1
-         FOR SHARE OF c, a`,
-        [submission.contact.email.toLowerCase()]
-      );
+      const existingContact = portalEmail
+        ? await client.query(
+          `SELECT c.id AS contact_id, c.advertiser_id, a.company_name, c.full_name,
+                  c.email, c.phone, a.city
+           FROM contact c
+           JOIN advertiser a ON a.id = c.advertiser_id
+           WHERE lower(c.email) = $1
+             AND c.deleted_at IS NULL
+             AND a.deleted_at IS NULL
+           ORDER BY c.is_visitor_profile ASC, c.created_at ASC
+           LIMIT 1
+           FOR SHARE OF c, a`,
+          [portalEmail]
+        )
+        : await client.query(
+          `SELECT c.id AS contact_id, c.advertiser_id, a.company_name, c.full_name,
+                  c.email, c.phone, a.city
+           FROM contact c
+           JOIN advertiser a ON a.id = c.advertiser_id
+           WHERE lower(c.email) = $1
+             AND c.deleted_at IS NULL
+             AND a.deleted_at IS NULL
+           ORDER BY c.is_visitor_profile ASC, c.created_at DESC
+           LIMIT 1
+           FOR SHARE OF c, a`,
+          [submission.contact.email.toLowerCase()]
+        );
+
+      if (portalEmail && !existingContact.rows[0]) {
+        throw new AppError('CLIENT_PORTAL_CONTACT_NOT_FOUND', 'Le contact de votre espace client est introuvable.', 404);
+      }
 
       let advertiserId: string;
       let contactId: string;
@@ -406,10 +431,12 @@ export class PublicVisitorRepository {
         contactId = contact.rows[0].id as string;
       }
 
-      await client.query(
-        `UPDATE visitor_email_challenge SET consumed_at = NOW() WHERE id = $1`,
-        [submission.emailVerification.challengeId]
-      );
+      if (!portalEmail && submission.emailVerification) {
+        await client.query(
+          `UPDATE visitor_email_challenge SET consumed_at = NOW() WHERE id = $1`,
+          [submission.emailVerification.challengeId]
+        );
+      }
 
       const briefJson = JSON.stringify(submission.brief);
       const planJson = JSON.stringify(snapshotLines);

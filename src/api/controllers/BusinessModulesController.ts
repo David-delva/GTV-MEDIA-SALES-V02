@@ -17,7 +17,7 @@ export class BusinessModulesController {
     try {
       const ownerId = req.user?.role === 'COMMERCIAL' ? req.user.id : null;
       const { rows } = await this.db.query(
-        `SELECT o.id,o.order_number,o.client_order_number,o.status,o.amount_ht,o.tva_rate,o.amount_tva,
+        `SELECT o.id,o.order_number,o.client_order_number,o.quote_id,o.status,o.amount_ht,o.tva_rate,o.amount_tva,
                 o.css_rate,o.amount_css,o.amount_ttc,o.currency,o.created_at,a.company_name,q.quote_number
          FROM sales_order o
          JOIN advertiser a ON a.id=o.advertiser_id
@@ -261,7 +261,7 @@ export class BusinessModulesController {
       if (!UUID.test(id)) return next(Errors.validation({ field: 'id' }));
       await client.query('BEGIN'); transactionStarted = true;
       const { rows } = await client.query(
-        `SELECT n.id,n.credit_note_number,n.status,qr.assigned_to
+        `SELECT n.id,n.credit_note_number,n.status,n.invoice_id,qr.assigned_to
          FROM sales_credit_note n JOIN sales_invoice i ON i.id=n.invoice_id
          JOIN quote_request qr ON qr.id=i.quote_request_id
          WHERE n.id=$1 FOR UPDATE OF n`, [id]
@@ -283,6 +283,24 @@ export class BusinessModulesController {
       if (!issued[0]) {
         await client.query('ROLLBACK'); transactionStarted = false;
         return next(Errors.validation({ field: 'creditNote', message: 'Cet avoir est déjà émis.' }));
+      }
+      const { rows: settlementRows } = await client.query(
+        `SELECT i.amount_ttc,
+                COALESCE((SELECT SUM(p.amount) FROM invoice_payment p WHERE p.invoice_id=i.id),0) AS paid_amount,
+                COALESCE((SELECT SUM(n.amount_ttc) FROM sales_credit_note n WHERE n.invoice_id=i.id AND n.status='ISSUED'),0) AS credited_amount
+         FROM sales_invoice i WHERE i.id=$1 FOR UPDATE`,
+        [rows[0].invoice_id]
+      );
+      if (settlementRows[0]) {
+        const totalTtc = Number(settlementRows[0].amount_ttc);
+        const paidAmount = Number(settlementRows[0].paid_amount);
+        const creditedAmount = Number(settlementRows[0].credited_amount);
+        if (paidAmount + creditedAmount >= totalTtc - 0.01) {
+          await client.query(
+            `UPDATE sales_invoice SET status=$2 WHERE id=$1 AND status <> 'DRAFT'`,
+            [rows[0].invoice_id, paidAmount > 0 ? 'PAID' : 'CANCELLED']
+          );
+        }
       }
       await client.query('COMMIT'); transactionStarted = false;
       res.json({ success: true, data: {
@@ -327,6 +345,8 @@ export class BusinessModulesController {
       const values: Array<[string, string, string]> = [
         ['tva_rate', JSON.stringify(tvaRate), 'Taux de taxe (%)'],
         ['css_rate', JSON.stringify(cssRate), 'Taux de CSS (%)'],
+        ['sales_default_tva_rate', JSON.stringify(tvaRate), 'Taux de TVA par défaut du module Ventes (%)'],
+        ['sales_default_css_rate', JSON.stringify(cssRate), 'Taux de CSS par défaut du module Ventes (%)'],
         ['business_name', JSON.stringify(businessName.trim()), 'Nom de l’émetteur des documents commerciaux'],
         ['business_tax_id', JSON.stringify(taxId.trim()), 'Identifiant fiscal de l’émetteur'],
         ['business_address', JSON.stringify(address.trim()), 'Adresse de l’émetteur'],

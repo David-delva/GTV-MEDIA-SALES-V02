@@ -5,10 +5,13 @@ import { downloadXlsx, printTableAsPdf } from '../../utils/exports';
 
 const quoteLabels: Record<string, string> = {
   DRAFT: 'Brouillon',
+  BROUILLON: 'Brouillon',
   SENT: 'Envoyé',
+  ENVOYE: 'Envoyé',
   ACCEPTED: 'Accepté',
   REFUSED: 'Refusé',
   EXPIRED: 'Expiré',
+  ANNULE: 'Annulé',
   ACCEPTE: 'Demande acceptée',
   REFUSE: 'Demande refusée',
   SOUMISE: 'Soumise',

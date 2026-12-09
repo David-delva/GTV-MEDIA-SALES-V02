@@ -3,6 +3,43 @@ import bcrypt from 'bcrypt';
 import { ClientPortalController } from './ClientPortalController';
 
 describe('ClientPortalController client passwords', () => {
+  test('loads the authenticated client contact profile', async () => {
+    const contact = {
+      full_name: 'Client Contact',
+      email: 'client@example.invalid',
+      phone: '+241 77000000',
+      company_name: 'Client Company',
+      city: 'Libreville',
+      country: 'GA',
+    };
+    const db = {
+      query: jest.fn()
+        .mockResolvedValueOnce({ rows: [contact] })
+        .mockResolvedValueOnce({ rows: [{ configured: 1 }] }),
+    };
+    const controller = new ClientPortalController(db as never);
+    const response = { json: jest.fn() };
+    const next = jest.fn();
+
+    await controller.me(
+      { clientPortalEmail: 'client@example.invalid', clientPortalAuthMethod: 'PASSWORD' } as unknown as Request,
+      response as unknown as Response,
+      next as NextFunction
+    );
+
+    expect(db.query.mock.calls[0][0]).not.toContain('qr.');
+    expect(response.json).toHaveBeenCalledWith({
+      success: true,
+      data: {
+        email: 'client@example.invalid',
+        contacts: [contact],
+        passwordConfigured: true,
+        authMethod: 'PASSWORD',
+      },
+    });
+    expect(next).not.toHaveBeenCalled();
+  });
+
   test('hides draft quotes and invoices from the client portal', async () => {
     const db = { query: jest.fn().mockResolvedValue({ rows: [] }) };
     const controller = new ClientPortalController(db as never);

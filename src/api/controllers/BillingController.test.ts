@@ -86,4 +86,39 @@ describe('BillingController credit-note balances', () => {
     expect(response.json).not.toHaveBeenCalled();
     expect(transaction.release).toHaveBeenCalled();
   });
+
+  test('allows a commercial user to issue an unassigned invoice and sets CANCELLED balance to 0', async () => {
+    const invoiceId = '10000000-0000-4000-8000-000000000001';
+    const commercialId = '20000000-0000-4000-8000-000000000002';
+    const db = {
+      query: jest.fn()
+        .mockResolvedValueOnce({ rows: [{ assigned_to: null }] })
+        .mockResolvedValueOnce({ rows: [{ id: invoiceId, invoice_number: 'GTV-FAC-2026-000001', amount_ttc: '1000', due_date: null }] })
+        .mockResolvedValueOnce({ rows: [] })
+        .mockResolvedValueOnce({ rows: [{
+          id: invoiceId, status: 'CANCELLED', amount_ht: '1000', tva_rate: '0', amount_tva: '0',
+          css_rate: '0', amount_css: '0', amount_ttc: '1000', paid_amount: '0', credited_amount: '0',
+        }] }),
+    };
+    const controller = new BillingController(db as never);
+    const response = { json: jest.fn() };
+    const next = jest.fn();
+
+    await controller.issue(
+      { params: { id: invoiceId }, user: { id: commercialId, role: 'COMMERCIAL' } } as unknown as Request,
+      response as unknown as Response,
+      next as NextFunction
+    );
+    expect(next).not.toHaveBeenCalled();
+    expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+
+    await controller.list(
+      { user: { id: commercialId, role: 'COMMERCIAL' } } as unknown as Request,
+      response as unknown as Response,
+      next as NextFunction
+    );
+    expect(response.json).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: [expect.objectContaining({ status: 'CANCELLED', balance: 0 })],
+    }));
+  });
 });
